@@ -1,0 +1,67 @@
+{
+  "board": {
+    "w": 52,
+    "h": 72
+  },
+  "elements": [
+    {
+      "elementId": "dot1",
+      "displayName": "一饼",
+      "color": "#E8543F"
+    },
+    {
+      "elementId": "dot2",
+      "displayName": "二饼",
+      "color": "#3D7EA6"
+    },
+    {
+      "elementId": "dot3",
+      "displayName": "三饼",
+      "color": "#4C8C4A"
+    }
+  ],
+  "tiles": [
+    {
+      "elementId": "dot1",
+      "variant": "FULL",
+      "gx": 20,
+      "gy": 57,
+      "layer": 1
+    },
+    {
+      "elementId": "dot2",
+      "variant": "FULL",
+      "gx": 28,
+      "gy": 62,
+      "layer": 1
+    },
+    {
+      "elementId": "dot3",
+      "variant": "FULL",
+      "gx": 28,
+      "gy": 52,
+      "layer": 1
+    },
+    {
+      "elementId": "dot3",
+      "variant": "FULL",
+      "gx": 36,
+      "gy": 62,
+      "layer": 1
+    },
+    {
+      "elementId": "dot2",
+      "variant": "FULL",
+      "gx": 36,
+      "gy": 52,
+      "layer": 1
+    },
+    {
+      "elementId": "dot1",
+      "variant": "FULL",
+      "gx": 44,
+      "gy": 57,
+      "layer": 1
+    }
+  ]
+}

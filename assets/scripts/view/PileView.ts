@@ -25,6 +25,15 @@ const { ccclass, property } = _decorator;
 /** 可直接作为 elementId 驱动印花的种类名 */
 const PRINT_KIND_RE = /^(?:dot[1-9]|bam[1-9]|wan[1-9]|dong|nan|xi|bei|zhong|fa|blank)$/;
 
+// ─────────────────────────── 侧向遮挡提示(半透明渐变) ───────────────────────────
+
+/** 提示色:柔和的珊瑚色(叠在象牙白牌面上偏暖,不刺眼) */
+const LATERAL_HINT_COLOR = new Color(236, 110, 96, 255);
+/** 单次呼吸的峰值透明度(0~255):亮起 → 短暂保持 → 淡出 */
+const LATERAL_HINT_PEAK = 96;
+/** 渐变拼条的条数(每条约 2 像素;越多越平滑,提示只存在不到 1 秒,64 条足够) */
+const LATERAL_HINT_BANDS = 64;
+
 @ccclass('PileView')
 export class PileView extends Component {
 
@@ -291,33 +300,48 @@ export class PileView extends Component {
             .start();
     }
 
-    /** 红色闪烁(点了被侧向遮挡的牌时,标出贴着它的邻牌;2026-11-29):
-     *  在这些牌的牌面上各叠一层红罩,明灭两次后移除。不改牌自身的绘制状态,
-     *  不拦截点击(红罩不带触摸监听)。 */
-    public flashRed(tileIds: readonly number[]): void {
+    /** 侧向遮挡提示(点了被侧向遮挡的牌时,标出贴着它的邻牌;2026-11-29;同日改为半透明渐变):
+     *  每张邻牌的顶面上叠一层柔和的半透明渐变——从**贴着被点牌的那一侧**亮起、向对侧渐隐,
+     *  亮起 → 短暂保持 → 淡出,一次呼吸。比原先整块通红明灭两次的方式更轻,
+     *  且渐变方向本身说明了「是哪一边贴着」。
+     *  不改牌自身的绘制状态,不拦截点击(提示层不带触摸监听)。
+     *  @param leftIds  贴在被点牌**左侧**的邻牌(它们的右缘贴着被点牌 → 从右缘亮起)
+     *  @param rightIds 贴在被点牌**右侧**的邻牌(它们的左缘贴着被点牌 → 从左缘亮起) */
+    public flashLateralHint(leftIds: readonly number[], rightIds: readonly number[]): void {
         const w = TILE.w * this.unitPx;
         const h = TILE.h * this.unitPx;
-        for (const id of tileIds) {
+        const breathe = (id: number, fromRight: boolean): void => {
             const tile = this.tileNodes.get(id);
-            if (!tile || !tile.active) continue;
-            const overlay = new Node('LateralFlash');
+            if (!tile || !tile.active) return;
+            const overlay = new Node('LateralHint');
             overlay.layer = tile.layer;
             overlay.addComponent(UITransform).setContentSize(w, h);
             const g = overlay.addComponent(Graphics);
-            g.fillColor = new Color(255, 40, 40, 255);
-            g.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) * 0.1);
-            g.fill();
+            g.fillColor = LATERAL_HINT_COLOR;
+            // 渐变 = 一排竖条,透明度从亮侧到暗侧线性递减。
+            // 用 Graphics 拼条而不用 Sprite 贴图:Sprite 默认会被引擎打进动态图集,
+            // 程序生成的贴图在图集拷贝那一步会触发 WebGL 的 texSubImage2D 报错(2026-11-29 实测)。
+            const sw = w / LATERAL_HINT_BANDS;
+            for (let i = 0; i < LATERAL_HINT_BANDS; i++) {
+                const t = (i + 0.5) / LATERAL_HINT_BANDS;            // 0 = 贴着的一侧,1 = 对侧
+                const fade = (1 - t) * (1 - t);                      // 平方衰减:亮侧集中,暗侧收得干净
+                const x = fromRight ? w / 2 - (i + 1) * sw : -w / 2 + i * sw;
+                g.fillColor = new Color(LATERAL_HINT_COLOR.r, LATERAL_HINT_COLOR.g, LATERAL_HINT_COLOR.b, Math.round(255 * fade));
+                g.rect(x, -h / 2, sw + 0.5, h);                     // +0.5:避免相邻条之间露缝
+                g.fill();
+            }
             const opacity = overlay.addComponent(UIOpacity);
             opacity.opacity = 0;
-            overlay.parent = tile;                 // 排在最后一个子节点:画在牌面与印花之上
+            overlay.parent = tile;                 // 最后一个子节点:画在牌面与印花之上
             tween(opacity)
-                .to(0.08, { opacity: 210 })
-                .to(0.10, { opacity: 50 })
-                .to(0.08, { opacity: 210 })
-                .to(0.12, { opacity: 0 })
+                .to(0.18, { opacity: LATERAL_HINT_PEAK }, { easing: 'sineOut' })            // 亮起
+                .to(0.22, { opacity: Math.round(LATERAL_HINT_PEAK * 0.72) }, { easing: 'sineInOut' })   // 保持(轻微起伏)
+                .to(0.45, { opacity: 0 }, { easing: 'sineIn' })                              // 淡出
                 .call(() => { overlay.destroy(); })
                 .start();
-        }
+        };
+        for (const id of leftIds) breathe(id, true);
+        for (const id of rightIds) breathe(id, false);
     }
 
     /** 调试开关运行时快照(属性在 Inspector 变更后,下一帧自动重渲染) */

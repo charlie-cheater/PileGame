@@ -169,18 +169,19 @@ export class GameController extends Component {
     this.onTileClicked(tileId);
   }
 
-  /** 被侧向遮挡的反馈:两侧都还有贴着的邻牌才算;把这些邻牌标红闪烁 */
+  /** 被侧向遮挡的反馈:两侧都还有贴着的邻牌才算;贴着它的邻牌亮起半透明渐变,
+   *  从贴着被点牌的那一侧亮起(标出是被谁、从哪一边挡住的) */
   private flashLateralBlockers(tileId: number): void {
     const blockers = this.board.lateralBlockersOf(tileId);
     if (blockers.left.length === 0 || blockers.right.length === 0) return;
-    this.pile.flashRed(blockers.left.concat(blockers.right));
+    this.pile.flashLateralHint(blockers.left, blockers.right);
   }
 
   private onTileClicked(tileId: number): void {
     if (this.locked || !this.tray) return;
     const r = this.board.pick(tileId);
     if (!r.ok) {
-      // 点了被侧向遮挡的牌 → 贴着它的邻牌红闪,告诉玩家是被谁挡住的
+      // 点了被侧向遮挡的牌 → 贴着它的邻牌亮起渐变提示,告诉玩家是被谁、从哪一边挡住的
       // (其余不可点的情况维持原状:不反馈)
       if (r.reason === 'not_clickable') this.flashLateralBlockers(tileId);
       return;

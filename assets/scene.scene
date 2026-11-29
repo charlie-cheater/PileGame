@@ -731,9 +731,10 @@
     },
     "_enabled": true,
     "__prefab": null,
-    "playLevel": "level_23_win",
-    "replaySolve": true,
+    "playLevel": "lat_flat18",
+    "replaySolve": false,
     "replayInterval": 1,
+    "lateralBlock": true,
     "_id": "5esJ8r/HxN+6pXq2slkY/O"
   },
   {

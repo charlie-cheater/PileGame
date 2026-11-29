@@ -13,7 +13,7 @@
 // 正式素材阶段由 ArtProvider 体系替换绘制实现,本视图结构不变。
 // ============================================================================
 
-import { _decorator, Component, Node, UITransform, EventTouch, Color, Font, Vec3, tween, Label, LabelOutline, Graphics } from 'cc';
+import { _decorator, Component, Node, UITransform, EventTouch, Color, Font, Vec3, tween, Label, LabelOutline, Graphics, UIOpacity } from 'cc';
 import { Board } from '../core/Board';
 import { ElementDef, TILE, UnitRect } from '../core/tile';
 import { faceRectOf, totalRectOf } from '../core/Occlusion';
@@ -289,6 +289,35 @@ export class PileView extends Component {
             .to(0.15, { position: this.toLocal(worldPos) }, { easing: 'sineOut' })
             .call(() => onDone?.())
             .start();
+    }
+
+    /** 红色闪烁(点了被侧向遮挡的牌时,标出贴着它的邻牌;2026-11-29):
+     *  在这些牌的牌面上各叠一层红罩,明灭两次后移除。不改牌自身的绘制状态,
+     *  不拦截点击(红罩不带触摸监听)。 */
+    public flashRed(tileIds: readonly number[]): void {
+        const w = TILE.w * this.unitPx;
+        const h = TILE.h * this.unitPx;
+        for (const id of tileIds) {
+            const tile = this.tileNodes.get(id);
+            if (!tile || !tile.active) continue;
+            const overlay = new Node('LateralFlash');
+            overlay.layer = tile.layer;
+            overlay.addComponent(UITransform).setContentSize(w, h);
+            const g = overlay.addComponent(Graphics);
+            g.fillColor = new Color(255, 40, 40, 255);
+            g.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) * 0.1);
+            g.fill();
+            const opacity = overlay.addComponent(UIOpacity);
+            opacity.opacity = 0;
+            overlay.parent = tile;                 // 排在最后一个子节点:画在牌面与印花之上
+            tween(opacity)
+                .to(0.08, { opacity: 210 })
+                .to(0.10, { opacity: 50 })
+                .to(0.08, { opacity: 210 })
+                .to(0.12, { opacity: 0 })
+                .call(() => { overlay.destroy(); })
+                .start();
+        }
     }
 
     /** 调试开关运行时快照(属性在 Inspector 变更后,下一帧自动重渲染) */

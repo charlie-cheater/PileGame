@@ -162,7 +162,10 @@ export function runAgent(board: Board, params: AgentParams = {}): RunReport {
       hidden: view.totalPileCount - view.perceived.length,
       maskedIdentity: view.perceived.filter(t => t.elementId === UNKNOWN_ELEMENT).length,
       clickable: clickable.length,
-      chosenTile: tileId,
+      // 记**实际拿的那张**:护栏可能把梯选的牌换成可点集首张。
+      // (2026-11-29 修正:此前记的是梯选的 tileId——v3 下二者恒相同;侧向遮挡 v4 下尚未适配的
+      //  代理会选到被侧向贴住的牌,轨迹就与实际走过的牌对不上了,而死亡回放 / 半局接管都靠它重放)
+      chosenTile: chosen.tileId,
       chosenElement: chosen.elementId,
       paired: !!r.paired,
       slotAfter: board.slotCount(),

@@ -4,7 +4,9 @@
 // 出处:P3 状态归约推论(context/background/solvability-research.md)——
 //   遮挡是开局定死的结构事实(z 序 + 几何,对局中不变),槽内容可由已移除集导出
 //   ⇒ 任意假想局面 = 位集 R(已飞入槽的牌,含已消除),可点性 = directBlockers[t]
-//   ⊆ R 近 O(1) 判定。搜索在影子上分支与回退免费;真局仍由 Board 驱动,
+//   ⊆ R 且未被侧向贴死(v4,2026-11-29:左右两侧都还有贴着的同层牌 → 不可点;
+//   贴着表取自 topo.lateralOf,与 Board 的遮挡索引是同一张表)近 O(1) 判定。
+//   搜索在影子上分支与回退免费;真局仍由 Board 驱动,
 //   影子只做规划/假设,不落盘。
 //
 // 语义(与 Board 严格同构):
@@ -27,6 +29,18 @@
 
 import { SLOT_COUNT } from './Board';
 import { OcclusionTopology } from './OcclusionTopology';
+import { LateralTouch } from './Occlusion';
+
+/** 侧向被压(v4,与 Occlusion 的判定同一口径):左、右两侧都还有贴着的邻牌 */
+function laterallyBlocked(touches: ReadonlyArray<LateralTouch>, removed: ReadonlySet<number>): boolean {
+  let left = false, right = false;
+  for (const t of touches) {
+    if (removed.has(t.by)) continue;
+    if (t.side === 'left') left = true; else right = true;
+    if (left && right) return true;
+  }
+  return false;
+}
 
 /** 影子状态需要的牌面信息(只需 tileId 与元素归属;几何已在 topo 里) */
 export interface ShadowTileRef {
@@ -39,7 +53,7 @@ export interface ShadowState {
   removedCount(): number;
   /** 总张数 */
   tileCount(): number;
-  /** 可点性:该牌的全部直接阻塞者都已移除 */
+  /** 可点性:该牌的全部直接阻塞者都已移除,且左右两侧没有同时被贴(v4) */
   isClickable(tileId: number): boolean;
   /** 全部可点牌(tileId 升序) */
   clickableTiles(): number[];
@@ -103,6 +117,8 @@ export function createShadowState(
       for (const b of blockers) {
         if (!inSlot.has(b)) return false;
       }
+      // v4 侧向遮挡(建拓扑时规则开启才生效):两侧都还有贴着的同层牌 → 不可点
+      if (topo.lateralOn && laterallyBlocked(topo.lateralOf.get(tileId) ?? [], inSlot)) return false;
       return true;
     },
 

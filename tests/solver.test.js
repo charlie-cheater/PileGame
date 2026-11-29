@@ -72,7 +72,8 @@ console.log('— PileSolver:单侧验证器(评估层上界量尺,2026-11-26)—
   const els14 = Array.from({ length: 14 }, (_, i) => ({ elementId: 'u' + (i + 1), displayName: '', color: '#fff' }));
   const bad = [];
   let clearedGames = 0;
-  for (let g = 0; g < 10; g++) {
+  // 2026-11-29(侧向遮挡 v4):尚未适配 v4 的代理清盘率低(约 60 盘清 3 盘),取样范围 10 → 60 盘;性质不变
+  for (let g = 0; g < 60; g++) {
     const lvData = buildFilledLevel(LAYOUT.board, LAYOUT.tiles, { elements: els14, seed: 1000 + g });
     const r = runAgent(new Board(lvData), { seed: 2000 + g, decision: ladderPolicy() });
     if (r.outcome !== 'cleared') continue;
@@ -82,7 +83,7 @@ console.log('— PileSolver:单侧验证器(评估层上界量尺,2026-11-26)—
     const rp = replay(lvData, s.witness);
     if (!rp.ok || !rp.board.isCleared()) bad.push(`盘${g}:见证重放未清盘(ok=${rp.ok} 槽=${rp.board.slotCount()} 堆=${rp.board.pileCount()})`);
   }
-  check(`性质:10 盘中代理清盘 ${clearedGames} 局全部 SOLVED 且见证重放清盘`,
+  check(`性质:60 盘中代理清盘 ${clearedGames} 局全部 SOLVED 且见证重放清盘`,
     clearedGames > 0 && bad.length === 0, bad.slice(0, 2).join('\n       '));
 }
 {
@@ -91,17 +92,21 @@ console.log('— PileSolver:单侧验证器(评估层上界量尺,2026-11-26)—
   const els14 = Array.from({ length: 14 }, (_, i) => ({ elementId: 'u' + (i + 1), displayName: '', color: '#fff' }));
   const bad = [];
   let tried = 0;
-  for (let g = 0; g < 10 && tried < 3; g++) {
+  for (let g = 0; g < 60 && tried < 3; g++) {
     const lvData = buildFilledLevel(LAYOUT.board, LAYOUT.tiles, { elements: els14, seed: 1000 + g });
     const r = runAgent(new Board(lvData), { seed: 2000 + g, decision: ladderPolicy() });
     if (r.outcome !== 'cleared' || r.steps.length < 4) continue;
     tried++;
     const half = Math.floor(r.steps.length / 2);
     const bMid = new Board(lvData);
+    let preOk = true;
     for (let i = 0; i < half; i++) {
       const p = bMid.pick(r.steps[i].chosenTile);
+      // 2026-11-29:前半轨迹必须逐手可拿(轨迹记的是代理实际拿的牌);被拒即报,不静默跳过
+      if (!p.ok) { bad.push(`盘${g}@${i}:前半轨迹重放第 ${i} 手 ${r.steps[i].chosenTile} 被拒(${p.reason})`); preOk = false; break; }
       if (p.paired) { bMid.eliminate(p.paired[0], p.paired[1]); bMid.compactSlots(); }
     }
+    if (!preOk) continue;
     const r0 = new Set(bMid.allTiles().filter(t => t.status !== 'pile').map(t => t.tileId));
     const s = solveBoard(lvData, { initialRemoved: r0 });
     if (s.status !== 'solved') { bad.push(`盘${g}@${half}:半局可解线出发 solver=${s.status} nodes=${s.nodes}`); continue; }

@@ -10,7 +10,7 @@
 //   node tests/occlusion-v3.test.js
 // ============================================================================
 
-const { TILE } = require('../temp/v3check/core/tile');
+const { TILE, RULES } = require('../temp/v3check/core/tile');
 const { computeOcclusion, coversAny, pressesOn, unionArea,
   buildOcclusionIndex, blockedAfter, deriveOcclusion } = require('../temp/v3check/core/Occlusion');
 const { computeVisibleState } = require('../temp/v3check/core/Visibility');
@@ -46,7 +46,13 @@ console.log('— Case A:v2.2 漏判形态(三张小覆盖拼 32.5%,每张单独 
   const vis = computeVisibleState([t, A, B, C]);
   check('暴露面积 = 80 − 26 = 54(unit²)', vis.byTile.get(0).exposedArea === 54,
     `actual ${vis.byTile.get(0).exposedArea}`);
-  check('遮挡者不受 t 压迫', !d.get(1).blocked && !d.get(2).blocked && !d.get(3).blocked);
+  // 2026-11-29(侧向遮挡 v4):本条只验「遮挡者没被 t 压住」= 覆盖关系,按 v3(关闭侧向遮挡)算一遍。
+  // 本合成盘里 A、B 各以 1 unit 贴着 C 的左右两侧,v4 下 C 本就不能拿(见 occlusion-lateral 套件)
+  RULES.lateralBlock = false;
+  const dCover = computeOcclusion([t, A, B, C]);
+  RULES.lateralBlock = true;
+  check('遮挡者不受 t 压迫(只看覆盖;v4 下 C 另被 A、B 侧向贴着)',
+    !dCover.get(1).blocked && !dCover.get(2).blocked && !dCover.get(3).blocked && d.get(3).blocked === true);
 }
 
 console.log('— Case B:单张大覆盖(75%)—');
@@ -171,6 +177,22 @@ console.log('— 等价性回归:遮挡关系索引法 ⇔ 全盘重算 —');
       const r = b.pick(op.action.tileId); if (!r.ok) break;
       if (r.paired) { b.eliminate(r.paired[0], r.paired[1]); b.compactSlots(); }
       if (b.isSlotFull() && !b.findSlotPair()) break;
+    }
+  }
+  // 2026-11-29(侧向遮挡 v4):尚未适配 v4 的代理死得早,到不了残局。残局样本另由理想求解器的
+  // 见证重放产生——与代理的棋力无关,只要盘可解就能走到最后几张
+  const { solvePile } = require('../temp/v3check/core/PileSolver');
+  for (let seed = 0; seed < 3; seed++) {
+    const els = mkEls(14);
+    const b = new Board({ board: LAYOUT.board, elements: els, tiles: fillSlots(LAYOUT.tiles, { elements: els, seed: 1000 + seed }) });
+    const s = solvePile(b.allTiles().filter(t => t.status === 'pile'), { maxNodes: 2000000 });
+    if (s.status !== 'solved') continue;
+    for (const id of s.witness) {
+      const view = perceive(b);
+      if (view.perceived.length <= 12) boards.push(view.perceived.map(t => ({ ...t })));
+      const r = b.pick(id);
+      if (!r.ok) break;
+      if (r.paired) { b.eliminate(r.paired[0], r.paired[1]); b.compactSlots(); }
     }
   }
   const S = { tested: 0, tiles: 0, badDerived: 0, sets: 0, badSet: 0, seqSteps: 0, badSeq: 0, sizes: {} };

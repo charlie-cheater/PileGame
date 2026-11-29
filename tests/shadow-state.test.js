@@ -31,6 +31,8 @@ function check(name, cond, detail) {
 const near = (a, b) => Math.abs(a - b) < 1e-9;
 
 // 手写盘(同 agent-decision 套件的 level 助手;tileId = spec 下标)
+// 2026-11-29:牌间留出空隙(间距 16)——侧向遮挡(v4)下一排紧挨着的牌会互相贴住,
+// 夹具的本意是「互不影响」,须在两种规则下都成立
 const level = (w, h, spec) => {
   const tiles = spec.map(([elementId, gx, gy, layer], i) => ({ elementId, variant: 'FULL', gx, gy, layer, tileId: i }));
   const ids = [...new Set(tiles.map(t => t.elementId))];
@@ -49,7 +51,7 @@ console.log('— 影子状态:与 Board 等价的轻量局面投影(P3 状态归
 {
   // E1 开对/闭对/清盘/回退:顶层 X 对 + 两个孤儿
   //   牌:X(0) X(1) A(2) B(3) C(4)——全顶层平铺互不遮挡
-  const b = new Board(level(64, 14, [['X', 8, 2, 0], ['X', 16, 2, 0], ['A', 24, 2, 0], ['B', 32, 2, 0], ['C', 40, 2, 0]]));
+  const b = new Board(level(96, 14, [['X', 8, 2, 0], ['X', 24, 2, 0], ['A', 40, 2, 0], ['B', 56, 2, 0], ['C', 72, 2, 0]]));
   const sh = shadowOf(b);
   check('前置:5 张全可点(无遮挡),开对 0',
     sh.clickableTiles().join(',') === '0,1,2,3,4' && sh.opens() === 0 && !sh.isCleared() && !sh.isDead());
@@ -87,7 +89,8 @@ console.log('— 影子状态:与 Board 等价的轻量局面投影(P3 状态归
 {
   // E3 容量与死局:3 开无闭 = 影子死局 = 真局「任何一拿都判负」
   //   牌:X(0) 顶层;X(1) 被 P(5) 压;A(2) B(3) C(4) 三个孤儿——全顶层/被压者唯一
-  const b = new Board(level(64, 24, [['X', 0, 2, 0], ['X', 8, 2, 0], ['A', 16, 2, 0], ['B', 24, 2, 0], ['C', 32, 2, 0], ['P', 8, 12, 1]]));
+  //   (X0 与 X1 相邻:X0 左侧空着,仍可点;A / B / C 与别的牌留有空隙)
+  const b = new Board(level(96, 24, [['X', 0, 2, 0], ['X', 8, 2, 0], ['A', 32, 2, 0], ['B', 48, 2, 0], ['C', 64, 2, 0], ['P', 8, 12, 1]]));
   const sh = shadowOf(b);
   check('前置:拿 A B C 开满 3 对(opens 3 = SLOT_COUNT - 1;Board 同步驱动)',
     sh.pick(2) === false && sh.pick(3) === false && sh.pick(4) === false && sh.opens() === SLOT_COUNT - 1
@@ -103,7 +106,7 @@ console.log('— 影子状态:与 Board 等价的轻量局面投影(P3 状态归
 }
 {
   // E4 中盘接管:从真实对局中途以 R = 非 pile 牌构建影子,与 Board 状态一致
-  const b = new Board(level(64, 14, [['X', 8, 2, 0], ['X', 16, 2, 0], ['A', 24, 2, 0], ['B', 32, 2, 0], ['C', 40, 2, 0], ['D', 48, 2, 0], ['D', 56, 2, 0]]));
+  const b = new Board(level(128, 14, [['X', 8, 2, 0], ['X', 24, 2, 0], ['A', 40, 2, 0], ['B', 56, 2, 0], ['C', 72, 2, 0], ['D', 88, 2, 0], ['D', 104, 2, 0]]));
   b.pick(2); b.pick(0);                                   // A 开、X 开
   const r = new Set(b.allTiles().filter(t => t.status !== 'pile').map(t => t.tileId));
   const sh = shadowOf(b, r);
@@ -130,7 +133,17 @@ console.log('— 影子状态:与 Board 等价的轻量局面投影(P3 状态归
       const analysis = analyze(view);
       const ctx = { view, analysis, clickable: view.perceived.filter(t => analysis.derived.get(t.tileId)?.clickable === true), rng: () => 0.42 };
       const op = decideByLadder(defaultLadder, ctx);
-      const t = op.action.tileId;
+      // 2026-11-29(侧向遮挡 v4):本性质测的是「影子 ≡ 板」,不是代理的棋力。尚未适配 v4 的代理
+      // 会从匹配报告里选到被侧向贴住的牌,所以驱动器做两件事:
+      //   ① 与 Runner 同款护栏:选的牌不在主观可点集内 → 退回可点集首张;
+      //   ② 影子有合法着时只用合法着驱动(代理的选牌若被影子拒绝,改走影子的第一个合法着);
+      //     影子无合法着 = 容量死局,此时取一张真局可点的牌去核对「真局判负」
+      const chosen = op.action.tileId;
+      const inSubj = ctx.clickable.some(c => c.tileId === chosen) ? chosen : (ctx.clickable[0]?.tileId ?? chosen);
+      const legal = sh.legalMoves();
+      const t = legal.length > 0
+        ? (sh.canPick(inSubj) ? inSubj : legal[0])
+        : (b.clickableTiles()[0]?.tileId ?? inSubj);
       const illegal = !sh.canPick(t);
       const closed = illegal ? null : sh.pick(t);
       const p = b.pick(t);

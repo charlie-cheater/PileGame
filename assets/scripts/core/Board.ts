@@ -20,7 +20,7 @@
 // ============================================================================
 
 import { Tile, TileDef, TileDerived, LevelData, ElementId, canPair, findPairInSlot, isUnassigned } from './tile';
-import { computeOcclusion, buildOcclusionIndex, deriveAfter, OcclusionIndex } from './Occlusion';
+import { computeOcclusion, buildOcclusionIndex, deriveAfter, OcclusionIndex, lateralBlockersAfter } from './Occlusion';
 import { computeVisibleState, visibilityAfter, summarizeVisibility, VisibleState } from './Visibility';
 
 /** 槽位容量(不变量 I3) */
@@ -42,7 +42,9 @@ export class Board {
   private derivedMap!: Map<number, TileDerived>;
   private visibleState!: VisibleState;
   /** 当前牌堆的遮挡关系索引,及建索引以来离开牌堆的牌——pick 之后增量刷新用
-   *  (见 refreshAfterPick);每次全量 refresh 时重建 */
+   *  (见 refreshAfterPick);每次全量 refresh 时重建。
+   *  索引按建索引时的 RULES 建成:侧向遮挡(v4)开 / 关由 RULES.lateralBlock 决定,
+   *  要换规则就在刷新前改它(全量刷新 = 构造 / 撤回 / 洗牌) */
   private occlusionIndex!: OcclusionIndex;
   private readonly offPile = new Set<number>();
   /** 入槽时间序的 tileId 栈(撤回仅允许栈顶) */
@@ -211,8 +213,9 @@ export class Board {
     this.visibleState = computeVisibleState(this.tiles);
   }
 
-  /** pick 之后的增量刷新(2026-11-24):牌堆里只少了 x 一张,会变的只有它直接压着的牌
-   *  (其余牌的覆盖贡献不变);消除不动牌堆,不重算。结果与全量 refresh 逐值相同
+  /** pick 之后的增量刷新(2026-11-24):牌堆里只少了 x 一张,会变的只有派生态依赖它的牌
+   *  (索引的 coveredBy:x 直接压着的牌,以及侧向遮挡开启时顶面贴着它两侧的同层牌,2026-11-29);
+   *  其余牌的覆盖贡献不变。消除不动牌堆,不重算。结果与全量 refresh 逐值相同
    *  (tests/board-state 有回归)。派生态与可见性换成新对象——先前取走的引用仍是
    *  旧快照,与全量重算时一致 */
   private refreshAfterPick(x: Tile): void {
@@ -232,8 +235,14 @@ export class Board {
     this.visibleState = { byTile, ...summarizeVisibility(byTile) };
   }
 
-  /** 当前版面可见状态(每次牌堆变化后随 refresh 更新) */
+  /** 当前牌面可见状态(每次牌堆变化后随 refresh 更新) */
   getVisibleState(): VisibleState { return this.visibleState; }
+
+  /** 侧向遮挡(v4):当前仍贴着 tileId 左 / 右两侧的同层牌(已离开牌堆的不计;纯几何)。
+   *  两侧都非空 ⇔ 这张牌被侧向遮挡(规则开启时)。供视觉反馈:点了被侧向遮挡的牌时标出邻牌 */
+  lateralBlockersOf(tileId: number): { left: number[]; right: number[] } {
+    return lateralBlockersAfter(this.occlusionIndex, tileId, this.offPile);
+  }
 
   private firstEmptySlot(): number {
     const occupied = new Set<number>();

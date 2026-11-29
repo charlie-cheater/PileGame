@@ -18,7 +18,8 @@
 // 路径语义是"移除序骨架",配对可行性叠加由后续逆构造/求解器负责。
 // ============================================================================
 
-import { OcclusionSubject, coversAny } from './Occlusion';
+import { OcclusionSubject, coversAny, collectLateral, LateralTouch } from './Occlusion';
+import { RULES } from './tile';
 
 export type TopologySlot = OcclusionSubject;
 
@@ -33,6 +34,11 @@ export interface OcclusionTopology {
   depth: Map<number, number>;
   /** 全局最大深度 */
   maxDepth: number;
+  /** tileId → 顶面贴着它左 / 右两侧的同层牌(v4 侧向遮挡,2026-11-29;纯几何,
+   *  与遮挡索引是同一张表)。覆盖关系是 DAG、侧向贴着不是,故单列,不进上面的阻塞者表 */
+  lateralOf: Map<number, LateralTouch[]>;
+  /** 建拓扑时侧向遮挡规则是否开启(可点性按建拓扑时的规则走) */
+  lateralOn: boolean;
 }
 
 /** O(V²) 建边 + O(V+E) 闭包 DFS;确定性输出(邻居按 tileId 升序) */
@@ -87,7 +93,10 @@ export function buildOcclusionTopology(tiles: ReadonlyArray<TopologySlot>): Occl
     maxDepth = Math.max(maxDepth, depth.get(t.tileId) ?? 0);
   }
 
-  return { directBlockers, directBlocks, allBlockers, depth, maxDepth };
+  return {
+    directBlockers, directBlocks, allBlockers, depth, maxDepth,
+    lateralOf: collectLateral(tiles), lateralOn: RULES.lateralBlock,
+  };
 }
 
 function zOf(tiles: ReadonlyArray<TopologySlot>, id: number): number {

@@ -14,7 +14,12 @@
 // ============================================================================
 
 const LAYOUT = require('../assets/data/layouts/test_layout.json');
+const { RULES } = require('../temp/v3check/core/tile');
 const { Board } = require('../temp/v3check/core/Board');
+// 2026-11-29(侧向遮挡 v4):本套夹具按 v3(同层侧边不计)标定——决策点、致命牌 / 正确着、
+// 编辑器盘上的各项数值都是 v3 下算出来的;代理尚未适配 v4(匹配报告里的「能直接拿到」不看侧向贴着)。
+// 在代理适配并按 v4 重新标定之前,本套固定按 v3 运行,继续作代理决策逻辑的站网。
+RULES.lateralBlock = false;
 const { computeDepths } = require('../temp/v3check/core/Depth');
 const { coversAny, computeOcclusion } = require('../temp/v3check/core/Occlusion');
 const { fillSlots } = require('../temp/v3check/core/RandomFill');

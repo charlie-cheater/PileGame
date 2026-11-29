@@ -15,7 +15,7 @@ import { Board } from '../core/Board';
 import { buildLevel, LevelSpec } from '../core/LevelBuilder';
 import { buildMahjongElements } from '../core/MahjongSet';
 import { solvePile } from '../core/PileSolver';
-import { LevelData, TILE } from '../core/tile';
+import { LevelData, TILE, RULES } from '../core/tile';
 import { PileView } from '../view/PileView';
 import { TrayView } from '../view/TrayView';
 
@@ -35,6 +35,11 @@ export class GameController extends Component {
   /** 回放步间隔(秒);实际节奏 = max(间隔, 单手动画时长) */
   @property
   replayInterval = 1.0;
+  /** 侧向遮挡(v4,2026-11-29 设计者裁定;参照麻将接龙的取牌规则):
+   *  同层牌的顶面贴着一张牌的左、右两侧 → 这张牌不能拿。关掉 = 旧行为(同层侧边不计)。
+   *  点了被侧向遮挡的牌,贴着它的邻牌会红闪提示。改了之后点重开生效 */
+  @property
+  lateralBlock = true;
   private pile!: PileView;
   private tray: TrayView | null = null;
   private locked = false;
@@ -88,6 +93,7 @@ export class GameController extends Component {
    *  默认金字塔传 false,沿用已校准的固定视角(15px,板中心枢轴) */
   private startWith(level: LevelData, fitView: boolean): void {
     this.replayGen++;   // 作废可能残留的旧回放循环
+    RULES.lateralBlock = this.lateralBlock;   // 规则开关:须在建 Board(建遮挡索引)之前
     this.board = new Board(level);
     if (fitView) {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -163,10 +169,22 @@ export class GameController extends Component {
     this.onTileClicked(tileId);
   }
 
+  /** 被侧向遮挡的反馈:两侧都还有贴着的邻牌才算;把这些邻牌标红闪烁 */
+  private flashLateralBlockers(tileId: number): void {
+    const blockers = this.board.lateralBlockersOf(tileId);
+    if (blockers.left.length === 0 || blockers.right.length === 0) return;
+    this.pile.flashRed(blockers.left.concat(blockers.right));
+  }
+
   private onTileClicked(tileId: number): void {
     if (this.locked || !this.tray) return;
     const r = this.board.pick(tileId);
-    if (!r.ok) return;
+    if (!r.ok) {
+      // 点了被侧向遮挡的牌 → 贴着它的邻牌红闪,告诉玩家是被谁挡住的
+      // (其余不可点的情况维持原状:不反馈)
+      if (r.reason === 'not_clickable') this.flashLateralBlockers(tileId);
+      return;
+    }
 
     // 立即同步视图:被解除遮挡的下层牌翻面,入槽牌转正面态
     // (refresh 不触碰槽内牌位置,飞行动画不受影响)

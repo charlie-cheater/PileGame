@@ -7,6 +7,10 @@
 //     —— 顶部白色角标为 PileView 真值深度(showDebugDepth),对照用
 //   · 隐藏牌幽灵:灰框 + 中央 ?(真值对照;代理不可知的位置)
 //   · 遮挡边:感知子集内的上下关系线(橙 = 跨层,蓝 = 同层;线端圆点 = 被遮挡方)
+//   · 侧向贴着边(v4,2026-11-30):绿实线 + 中点方块 = 同层顶面相贴的两端可见对;
+//     红细线 = 一端是被完全盖住的牌(多层盘;单层盘不会出现)
+//   · 选中牌第三行(v4):左右出口表——空 / 被哪些牌贴着 / 推断有看不见的贴着者;
+//     贴着者绿框;被贴的侧边画绿条(推断隐藏画红条)
 //   · 顶部统计行:感知张数 / 身份未识别 / 边数 / maxDepth / 可点冲突(期望 0)
 //
 // 坐标映射复刻 PileView.refresh:unit → px(枢轴 + unitPx)。
@@ -18,6 +22,14 @@ import { TILE, ElementDef } from '../core/tile';
 import { PileView } from '../view/PileView';
 import { perceive, UNKNOWN_ELEMENT } from './Perception';
 import { analyze, analyzeStructure } from './Analysis';
+import { collectLateral } from '../core/Occlusion';
+
+// ── 侧向贴着边的审阅样式(可调)──
+/** 两端都可见的贴着对:连线与牌缘条 */
+const LAT_LINE_COLOR = new Color(150, 255, 175, 210);
+const LAT_BAR_COLOR = new Color(150, 255, 175, 220);
+/** 一端被完全盖住的贴着对(多层盘) */
+const LAT_HIDDEN_COLOR = new Color(255, 100, 100, 140);
 
 export interface AgentDebugOptions {
   /** 静态叠加层(牌边框/深度角标/遮挡关系线/隐藏幽灵/统计行)。
@@ -118,12 +130,13 @@ export function attachAgentDebug(pile: PileView, board: Board, opts: AgentDebugO
       const c = toPx(t.gx, t.gy);
       const w = TILE.w * u;
       const h = TILE.h * u;
-      const d = result.derived.get(t.tileId);
-      if (d?.clickable) clickableCount++;
-      if (d?.clickable !== board.getDerived(t.tileId)?.clickable) conflictCount++;
+      const d = result.clickable.get(t.tileId) === true;
+      if (d) clickableCount++;
+      // v4 起为主观保守差(非 0 属设计内;方向性「主观可拿而真值不可拿」仍应为 0)
+      if (d !== (board.getDerived(t.tileId)?.clickable ?? false)) conflictCount++;
 
       g.lineWidth = 3.5;
-      g.strokeColor = d?.clickable ? CLICK : BLOCK;
+      g.strokeColor = d ? CLICK : BLOCK;
       g.roundRect(c.x - w / 2 + 5, c.y - h / 2 + 5, w - 10, h - 10, 8);
       g.stroke();
 
@@ -154,11 +167,75 @@ export function attachAgentDebug(pile: PileView, board: Board, opts: AgentDebugO
       g.fill();
     }
 
+    // 侧向贴着边(v4;真值口径,含被完全盖住的牌:绿实线 + 中点方块 = 两端可见;
+    // 红细线 = 一端看不见——单层盘不会出现,多层盘供核对)
+    const pileTiles = board.allTiles().filter(t => t.status === 'pile');
+    const latTruth = collectLateral(pileTiles);
+    const realVis = board.getVisibleState();
+    const isHiddenId = (id: number): boolean => {
+      const v = realVis.byTile.get(id);
+      return !v || v.exposedArea <= 0;
+    };
+    let latVisPairs = 0;
+    let latHiddenPairs = 0;
+    for (const [tileId, touches] of latTruth) {
+      for (const c of touches) {
+        if (c.by < tileId) continue;                       // 每对只画一次(关系无向)
+        const a = board.getTile(tileId);
+        const b2 = board.getTile(c.by);
+        if (!a || !b2) continue;
+        const pa = toPx(a.gx, a.gy);
+        const pb = toPx(b2.gx, b2.gy);
+        if (isHiddenId(tileId) || isHiddenId(c.by)) {
+          latHiddenPairs++;
+          g.lineWidth = 2;
+          g.strokeColor = LAT_HIDDEN_COLOR;
+          g.moveTo(pa.x, pa.y);
+          g.lineTo(pb.x, pb.y);
+          g.stroke();
+        } else {
+          latVisPairs++;
+          g.lineWidth = 3;
+          g.strokeColor = LAT_LINE_COLOR;
+          g.moveTo(pa.x, pa.y);
+          g.lineTo(pb.x, pb.y);
+          g.stroke();
+          g.fillColor = LAT_LINE_COLOR;
+          g.roundRect((pa.x + pb.x) / 2 - 5, (pa.y + pb.y) / 2 - 5, 10, 10, 2);
+          g.fill();
+        }
+      }
+    }
+
+    // 被贴侧边的牌缘短条(每张感知牌;绿 = 该侧有可见贴着者——比跨牌连线更醒目)
+    {
+      const w = TILE.w * u;
+      const h = TILE.h * u;
+      for (const [tileId, s] of view.lateral ?? []) {
+        const t = byId.get(tileId);
+        if (!t) continue;
+        const c0 = toPx(t.gx, t.gy);
+        g.lineWidth = 4;
+        g.strokeColor = LAT_BAR_COLOR;
+        if (s.left.visible.length) {
+          g.moveTo(c0.x - w / 2, c0.y - h * 0.3);
+          g.lineTo(c0.x - w / 2, c0.y + h * 0.3);
+          g.stroke();
+        }
+        if (s.right.visible.length) {
+          g.moveTo(c0.x + w / 2, c0.y - h * 0.3);
+          g.lineTo(c0.x + w / 2, c0.y + h * 0.3);
+          g.stroke();
+        }
+      }
+    }
+
     // 统计行
     mkLabel(0, bottomY,
       `代理感知 ${view.perceived.length}/${view.totalPileCount} 张 · 未识别 ${maskedCount} · `
       + `可点 ${clickableCount} · 遮挡边 ${extras.edges.length} · maxDepth ${extras.depth.maxDepth} · `
-      + `可点冲突 ${conflictCount}`,
+      + `侧向贴着 ${latVisPairs} 对(另有看不见的 ${latHiddenPairs} 对)· `
+      + `可点冲突 ${conflictCount}(v4 起为主观保守差,非 0 属设计内)`,
       26, new Color(255, 240, 200, 255));
   }
 
@@ -174,6 +251,8 @@ export function attachAgentDebug(pile: PileView, board: Board, opts: AgentDebugO
     28, new Color(255, 220, 120, 255));
   const info2 = mkLabel(0, bottomY + 52, '',
     26, new Color(180, 230, 255, 255));
+  const info3 = mkLabel(0, bottomY + 140, '',
+    26, new Color(150, 235, 160, 255));
   const nameMap = new Map((opts.elements ?? []).map(e => [e.elementId, e.displayName]));
   const nameOf = (id: number): string => {
     const t = board.getTile(id);
@@ -184,6 +263,7 @@ export function attachAgentDebug(pile: PileView, board: Board, opts: AgentDebugO
     const t = board.getTile(tileId);
     hl.clear();
     info2.string = '';
+    info3.string = '';
     if (!t || t.status !== 'pile') {
       info.string = `tileId ${tileId}:已不在堆中`;
       return;
@@ -193,6 +273,42 @@ export function attachAgentDebug(pile: PileView, board: Board, opts: AgentDebugO
     const w = TILE.w * u;
     const h = TILE.h * u;
     const c = toPx(t.gx, t.gy);
+
+    // ── 侧向出口表(v4;第三行信息 + 高亮)──
+    const exits = view.lateral?.get(tileId);
+    if (exits) {
+      const sideDesc = (side: 'left' | 'right'): string => {
+        const e = exits[side];
+        let d = e.visible.length ? '被 ' + e.visible.map(id => 't' + id).join('、') + ' 贴着' : '空';
+        if (e.hidden.length) d += ` + 推断隐藏牌×${e.hidden.length}(上方有覆盖的候选邻位)`;
+        return d;
+      };
+      info3.string = `左出口:${sideDesc('left')} · 右出口:${sideDesc('right')}`
+        + ` · 可拿性:${result.clickable.get(tileId) === true ? '可拿' : '不可拿'}`;
+      hl.lineWidth = 3;
+      hl.strokeColor = new Color(110, 230, 140, 230);
+      for (const id of [...exits.left.visible, ...exits.right.visible]) {
+        const tb = board.getTile(id);
+        if (!tb) continue;
+        const tc = toPx(tb.gx, tb.gy);
+        hl.roundRect(tc.x - w / 2 + 6, tc.y - h / 2 + 6, w - 12, h - 12, 6);
+        hl.stroke();
+      }
+      const edgeBar = (side: 'left' | 'right', color: Color): void => {
+        const x = side === 'left' ? c.x - w / 2 : c.x + w / 2;
+        hl.lineWidth = 7;
+        hl.strokeColor = color;
+        hl.moveTo(x, c.y - h / 2 + 8);
+        hl.lineTo(x, c.y + h / 2 - 8);
+        hl.stroke();
+      };
+      if (exits.left.visible.length) edgeBar('left', new Color(110, 230, 140, 255));
+      if (exits.right.visible.length) edgeBar('right', new Color(110, 230, 140, 255));
+      if (exits.left.hidden.length) edgeBar('left', new Color(235, 90, 90, 255));
+      if (exits.right.hidden.length) edgeBar('right', new Color(235, 90, 90, 255));
+    } else if (isPerceived) {
+      info3.string = '(侧向出口表未产出——RULES.lateralBlock 关闭)';
+    }
 
     // 选中牌:黄框;其直接遮挡对象:红框
     hl.lineWidth = 5;
@@ -214,7 +330,7 @@ export function attachAgentDebug(pile: PileView, board: Board, opts: AgentDebugO
     info.string = isPerceived
       ? `选中:${nameOf(tileId)} @L${t.layer} · 揭露效能 ${targets.length}`
         + ` · 直接遮挡:${targetNames.length ? targetNames.join('、') : '无'}`
-        + ` · ${result.derived.get(tileId)?.clickable ? '可点' : '被压'}`
+        + ` · ${result.clickable.get(tileId) === true ? '可点' : '被压'}`
       : `选中:${nameOf(tileId)} @L${t.layer} · 代理未感知(这张牌被完全盖住)`;
 
     // ── 匹配消耗(选中牌视角;第二行)──
@@ -258,7 +374,7 @@ export function attachAgentDebug(pile: PileView, board: Board, opts: AgentDebugO
     }
 
     if (!op) {
-      const closureN = result.derived.get(tileId)?.clickable ? 0 : (result.closureSize.get(tileId) ?? 0);
+      const closureN = result.clickable.get(tileId) === true ? 0 : (result.closureSize.get(tileId) ?? 0);
       info2.string = `闭包 ${closureN} 张 · 无可见匹配(伴不可见)`;
       return;
     }
@@ -281,7 +397,7 @@ export function attachAgentDebug(pile: PileView, board: Board, opts: AgentDebugO
     const role = isLauncher ? '启动牌' : isTarget ? '目标牌' : '候选外第三张';
     info.string = `选中:${nameOf(tileId)} @L${t.layer} · 揭露效能 ${targets.length}`
       + ` · 直接遮挡:${targetNames.length ? targetNames.join('、') : '无'}`
-      + ` · ${result.derived.get(tileId)?.clickable ? '可点' : '被压'}`
+      + ` · ${result.clickable.get(tileId) === true ? '可点' : '被压'}`
       + ` · ${op.executable ? '✓可执行' : `✗需 ${op.matchCost - matches.emptySlots} 格`}`;
     info2.string = `匹配[${op.type}] 本牌=${role}`
       + (partnerId !== null

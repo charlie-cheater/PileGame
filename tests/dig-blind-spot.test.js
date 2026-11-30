@@ -89,7 +89,7 @@ for (const c of FIXTURE.cases) {
     const ctxView = perceive(b);
     const ctxAnalysis = analyze(ctxView);
     const ctx = { view: ctxView, analysis: ctxAnalysis,
-      clickable: ctxView.perceived.filter(t => ctxAnalysis.derived.get(t.tileId)?.clickable === true), rng: () => 0.42 };
+      clickable: ctxView.perceived.filter(t => ctxAnalysis.clickable.get(t.tileId) === true), rng: () => 0.42 };
     const advFatal = advanceOf(c.fatalPick, ctx).total;
     const advCorrect = advanceOf(c.correctTile, ctx).total;
     if (advFatal > advCorrect) blindSpots++;

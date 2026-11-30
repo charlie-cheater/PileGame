@@ -619,12 +619,12 @@
     "_enabled": true,
     "__prefab": null,
     "layoutJson": {
-      "__uuid__": "4ef27eb9-59bf-4724-afc0-537fb72a56d0",
+      "__uuid__": "848eb59a-1765-4406-932f-37a94d23d233",
       "__expectedType__": "cc.JsonAsset"
     },
     "useStrictTorque": true,
     "agentDebug": true,
-    "agentShowStatic": false,
+    "agentShowStatic": true,
     "maxTilePx": 96,
     "widthMargin": -60,
     "fillSeed": 7,
@@ -731,10 +731,10 @@
     },
     "_enabled": true,
     "__prefab": null,
-    "playLevel": "lat_flat18",
+    "playLevel": "level_23_win",
     "replaySolve": false,
     "replayInterval": 1,
-    "lateralBlock": true,
+    "lateralBlock": false,
     "_id": "5esJ8r/HxN+6pXq2slkY/O"
   },
   {

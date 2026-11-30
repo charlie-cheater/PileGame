@@ -39,7 +39,7 @@ function check(name, cond, detail) {
  *  AnalysisResult 保持纯主观,不接收真值(2026-11-23 移除 clickConflicts) */
 function clickConflicts(board, view, result) {
   return view.perceived
-    .filter(t => result.derived.get(t.tileId)?.clickable !== board.getDerived(t.tileId)?.clickable)
+    .filter(t => result.clickable.get(t.tileId) === true !== board.getDerived(t.tileId)?.clickable)
     .map(t => t.tileId);
 }
 
@@ -130,12 +130,12 @@ console.log('— 分析:遮挡关系 / 深度 / 可点性 —');
   const conflicts = clickConflicts(board, view, result);
   check('v3 等价定理:主观可点性与真值零冲突', conflicts.length === 0,
     `conflicts: ${conflicts.join(',')}`);
-  const subjectiveClickable = view.perceived.filter(t => result.derived.get(t.tileId).clickable).length;
+  const subjectiveClickable = view.perceived.filter(t => result.clickable.get(t.tileId) === true).length;
   const realClickable = board.clickableTiles().length;
   check(`主观可点数 = 真实可点数(${subjectiveClickable})`, subjectiveClickable === realClickable);
-  check('blockersOf / occludesOf 与边集一致(决策路径仍保留这两份)',
-    extras.edges.every(e => (result.blockersOf.get(e.below) || []).includes(e.above))
-    && extras.edges.every(e => (result.occludesOf.get(e.above) || []).includes(e.below)));
+  check('纵向阻拦两向(索引 coverBlocking / coverBlockedBy)与边集一致',
+    extras.edges.every(e => (result.occlusion.coverBlockedBy.get(e.below) || []).includes(e.above))
+    && extras.edges.every(e => (result.occlusion.coverBlocking.get(e.above) || []).includes(e.below)));
 }
 
 console.log('— 分析去重:同一次分析内不重复计算,产出逐项不变(2026-11-24)—');
@@ -144,21 +144,21 @@ console.log('— 分析去重:同一次分析内不重复计算,产出逐项不�
   // 独立参照 = 去重之前的做法:遮挡邻接来自 coversAny 成对循环,
   // 闭包大小来自 OcclusionTopology.allBlockers 的长度
   const legacyAdjacency = (perceived) => {
-    const blockersOf = new Map(perceived.map(t => [t.tileId, []]));
-    const occludesOf = new Map(perceived.map(t => [t.tileId, []]));
+    const coverBlockersOf = new Map(perceived.map(t => [t.tileId, []]));
+    const coverBlocksOf = new Map(perceived.map(t => [t.tileId, []]));
     for (let i = 0; i < perceived.length; i++) {
       for (let j = i + 1; j < perceived.length; j++) {
         const a = perceived[i], b = perceived[j];
         if (coversAny(a, b)) {
-          blockersOf.get(b.tileId).push(a.tileId);
-          occludesOf.get(a.tileId).push(b.tileId);
+          coverBlockersOf.get(b.tileId).push(a.tileId);
+          coverBlocksOf.get(a.tileId).push(b.tileId);
         } else if (coversAny(b, a)) {
-          blockersOf.get(a.tileId).push(b.tileId);
-          occludesOf.get(b.tileId).push(a.tileId);
+          coverBlockersOf.get(a.tileId).push(b.tileId);
+          coverBlocksOf.get(b.tileId).push(a.tileId);
         }
       }
     }
-    return { blockersOf, occludesOf };
+    return { coverBlockersOf, coverBlocksOf };
   };
   // 键、值、顺序逐项比(邻接列表按感知序——消费端不依赖这个顺序,
   // 保持一致是为了改动前后逐项相同)
@@ -173,7 +173,7 @@ console.log('— 分析去重:同一次分析内不重复计算,产出逐项不�
       if (r.closureSize.get(t.tileId) !== (topo.allBlockers.get(t.tileId) ?? []).length) closureOk = false;
     }
     check(`${label}:邻接表 = 原先的成对循环(键序与列表顺序逐项一致)`,
-      sameMap(r.blockersOf, legacy.blockersOf) && sameMap(r.occludesOf, legacy.occludesOf));
+      sameMap(r.occlusion.coverBlockedBy, legacy.coverBlockersOf) && sameMap(r.occlusion.coverBlocking, legacy.coverBlocksOf));
     check(`${label}:闭包大小 = 遮挡拓扑的闭包长度(全部 ${view.perceived.length} 张感知牌)`, closureOk);
   };
 
@@ -192,7 +192,7 @@ console.log('— 分析去重:同一次分析内不重复计算,产出逐项不�
   verify(mid, `编辑器盘拾取 ${picked} 张后`);
   check(`编辑器盘中盘确有槽内牌(${mid.slot.length} 张)且邻接非空(用例有效)`,
     mid.slot.length > 0
-    && [...analyze(mid).occludesOf.values()].reduce((s, l) => s + l.length, 0) > 0);
+    && [...analyze(mid).occlusion.coverBlocking.values()].reduce((s, l) => s + l.length, 0) > 0);
 
   // 合成盘:感知序 ≠ tileId 升序——邻接列表仍按感知序(同层牌互不重叠)。
   // L0:牌 7 (0,10)、牌 1 (9,10);L1:牌 3 (4,10) 压着 7 与 1,牌 9 (4,22);
@@ -206,9 +206,9 @@ console.log('— 分析去重:同一次分析内不重复计算,产出逐项不�
   verify(shuffled, '感知序打乱的合成盘');
   const sa = analyze(shuffled);
   check('合成盘用例有效:遮挡邻接 6 条;牌 2 压着的四张按感知序为 [3, 1, 7, 9](非 tileId 升序)',
-    JSON.stringify(sa.occludesOf.get(2)) === '[3,1,7,9]'
-    && [...sa.occludesOf.values()].reduce((s, l) => s + l.length, 0) === 6
-    && JSON.stringify(sa.blockersOf.get(7)) === '[3,2]');
+    JSON.stringify(sa.occlusion.coverBlocking.get(2)) === '[3,1,7,9]'
+    && [...sa.occlusion.coverBlocking.values()].reduce((s, l) => s + l.length, 0) === 6
+    && JSON.stringify(sa.occlusion.coverBlockedBy.get(7)) === '[3,2]');
 }
 
 console.log('— 动态:拾取后感知单调增长 —');
@@ -255,7 +255,7 @@ console.log('— 分析扩展:同类归组 —');
     [...report.groups.values()].every(g =>
       g.pile.every(r =>
         Object.keys(r).length === 2 && !('depth' in r)
-        && r.clickable === (result.derived.get(r.tileId)?.clickable === true))));
+        && r.clickable === (result.clickable.get(r.tileId) === true))));
 
   const multiGroups = [...report.groups.values()].filter(g => g.pile.length >= 2);
   const doubleLit = multiGroups.filter(g => g.pile.filter(r => r.clickable).length >= 2);
@@ -264,7 +264,7 @@ console.log('— 分析扩展:同类归组 —');
 
   // 拾取已识别的可点牌 → 其分组出现槽记录,并离开 pile
   const identifiedClickable = view.perceived.find(
-    t => t.elementId !== UNKNOWN_ELEMENT && result.derived.get(t.tileId)?.clickable);
+    t => t.elementId !== UNKNOWN_ELEMENT && result.clickable.get(t.tileId) === true);
   board.pick(identifiedClickable.tileId);
   const view2 = perceive(board);
   const result2 = analyze(view2);
@@ -284,9 +284,9 @@ console.log('— 分析扩展:揭露效能(独占遮挡口径)—');
   const extras = analyzeStructure(view);
   const util = extras.reveal;
 
-  check('occludesOf 与边集对偶(每条边 above→below 各计一次)',
-    extras.edges.every(e => result.occludesOf.get(e.above).includes(e.below))
-    && extras.edges.every(e => result.blockersOf.get(e.below).includes(e.above)));
+  check('我纵向阻拦的牌(索引 coverBlocking)与边集对偶(每条边 above→below 各计一次)',
+    extras.edges.every(e => result.occlusion.coverBlocking.get(e.above).includes(e.below))
+    && extras.edges.every(e => result.occlusion.coverBlockedBy.get(e.below).includes(e.above)));
 
   // 独占 ⊆ 投影相交(结构关系)
   const occludes = new Map();
@@ -318,8 +318,8 @@ console.log('— 分析扩展:揭露效能(独占遮挡口径)—');
 
   check('独占计数 ≤ 投影计数(冗余被消化)',
     view.perceived.every(t =>
-      util.count.get(t.tileId) <= result.occludesOf.get(t.tileId).length));
-  console.log(`    效能王 ${king.elementId}@L${king.layer}:投影 ${result.occludesOf.get(maxHolders[0].tileId).length}`
+      util.count.get(t.tileId) <= result.occlusion.coverBlocking.get(t.tileId).length));
+  console.log(`    效能王 ${king.elementId}@L${king.layer}:投影 ${result.occlusion.coverBlocking.get(maxHolders[0].tileId).length}`
     + ` → 独占 ${util.count.get(maxHolders[0].tileId)}(冗余被消化)`);
 
   // 独占面积数据(v1.6):pair 分布 + 合计标量的账目对账
@@ -370,7 +370,7 @@ console.log('— 分析扩展:揭露效能(独占遮挡口径)—');
   const util2 = analyzeStructure(view2).reveal;
   check('拾取后效能重算正常(账目规模一致)',
     util2.count.size === view2.perceived.length
-    && result2.occludesOf.get(maxHolders[0].tileId) === undefined);
+    && result2.occlusion.coverBlocking.get(maxHolders[0].tileId) === undefined);
 }
 
 console.log('— 分析扩展:揭露闭包(扇入 × 链深的递归展开)—');
@@ -586,7 +586,7 @@ console.log('— 分析扩展:匹配消耗 v4(消除模拟的净占用峰值)—
   // 独立 DFS 闭包(不经 makeClosureIndex)用于对账
   const dfs = (id) => {
     const s = new Set();
-    const walk = x => (result.blockersOf.get(x) ?? []).forEach(b => { if (!s.has(b)) { s.add(b); walk(b); } });
+    const walk = x => (result.occlusion.coverBlockedBy.get(x) ?? []).forEach(b => { if (!s.has(b)) { s.add(b); walk(b); } });
     walk(id);
     return s;
   };
@@ -613,7 +613,7 @@ console.log('— 分析扩展:匹配消耗 v4(消除模拟的净占用峰值)—
 
   // 剩余牌的不变量:都是感知牌;其伴(若已知)既不在槽内也不可点——否则清槽会拿走
   const clickableNow = new Set(view.perceived
-    .filter(t => result.derived.get(t.tileId)?.clickable === true).map(t => t.tileId));
+    .filter(t => result.clickable.get(t.tileId) === true).map(t => t.tileId));
   const slotIds = new Set(view.slot.map(s => s.tileId));
   const elemOf = new Map(view.perceived.map(t => [t.tileId, t.elementId]));
   check('剩余牌:伴不可点、不在槽内、也不在本计划的拿牌里,否则清槽阶段会拿走(配对牌的元素除外——它们只等彼此,不找外部伴)',
@@ -798,7 +798,7 @@ console.log('— 结果层等价性回归:新模拟 ⇔ 旧的逐步全盘重算
     return { peak, preexisting, occupancy, residual, steps, picks };
   }
 
-  /** 闭包成员(与旧实现所用相同:沿 blockersOf 的传递闭包,tileId 升序) */
+  /** 闭包成员(与旧实现所用相同:沿索引 coverBlockedBy 的传递闭包,tileId 升序) */
   const closureIndexOf = (analysis) => {
     const memo = new Map();
     return (id) => {
@@ -806,7 +806,7 @@ console.log('— 结果层等价性回归:新模拟 ⇔ 旧的逐步全盘重算
       if (hit) return hit;
       const set = new Set();
       const walk = (x) => {
-        for (const b of analysis.blockersOf.get(x) ?? []) {
+        for (const b of analysis.occlusion.coverBlockedBy.get(x) ?? []) {
           if (!set.has(b)) { set.add(b); walk(b); }
         }
       };
@@ -842,7 +842,7 @@ console.log('— 结果层等价性回归:新模拟 ⇔ 旧的逐步全盘重算
         const view = perceive(b);
         if (view.perceived.length === 0) break;
         const a = analyze(view);
-        const click = view.perceived.filter(t => a.derived.get(t.tileId).clickable);
+        const click = view.perceived.filter(t => a.clickable.get(t.tileId) === true);
         if (click.length === 0) break;
         S.steps++; S.minTiles = Math.min(S.minTiles, view.perceived.length); S.maxTiles = Math.max(S.maxTiles, view.perceived.length);
 
@@ -865,8 +865,8 @@ console.log('— 结果层等价性回归:新模拟 ⇔ 旧的逐步全盘重算
           if (o.cost.residual.length > 0) S.withResidual++;
           if (o.launcher.inSlot) S.launcherInSlot++;
           const ref = legacySimulateMatch(view, o.launcher.tileId, o.target.tileId, o.cost.region, closureOf);
-          const digOnly = simulateMatch(view, o.launcher.tileId, o.target.tileId, o.cost.region, closureOf, a.occlusion, a.derived, 'dig-only');
-          const settle = simulateMatch(view, o.launcher.tileId, o.target.tileId, o.cost.region, closureOf, a.occlusion, a.derived, 'settle-first');
+          const digOnly = simulateMatch(view, o.launcher.tileId, o.target.tileId, o.cost.region, closureOf, a.occlusion, a.clickable, 'dig-only');
+          const settle = simulateMatch(view, o.launcher.tileId, o.target.tileId, o.cost.region, closureOf, a.occlusion, a.clickable, 'settle-first');
 
           // (a) 报告峰值 = 两组策略的较小者;平分取 dig-only(靠前)
           const expectStrategy = settle.peak < digOnly.peak ? 'settle-first' : 'dig-only';
@@ -950,8 +950,8 @@ console.log('— 结果层等价性回归:新模拟 ⇔ 旧的逐步全盘重算
           S.reveals++;
           const hypo = view.perceived.filter(t => t.tileId !== c.tileId);
           const d = computeOcclusion(hypo);
-          const expect = (a.occludesOf.get(c.tileId) ?? [])
-            .filter(t => a.derived.get(t)?.clickable !== true && d.get(t)?.clickable === true)
+          const expect = (a.occlusion.coverBlocking.get(c.tileId) ?? [])
+            .filter(t => a.clickable.get(t) !== true && d.get(t)?.clickable === true)
             .sort((x, y) => x - y);
           const got = simulateReveal(c.tileId, view, a).clickable.map(x => x.tileId);
           if (JSON.stringify(expect) !== JSON.stringify(got)) S.badReveal++;
@@ -1013,8 +1013,8 @@ console.log('— MatchReport 全量清单(2026-11-25 设计者定稿:全部配�
   const closures = [3, 5, 9, 11].map(id => result.closureSize.get(id)).join('/');
 
   check('前置:被压的 4 张可见、不可点(闭包 1 / 2 / 1 / 2);可点的 6 张可点',
-    [3, 5, 9, 11].every(id => result.derived.get(id)?.clickable === false)
-    && [1, 2, 8, 14, 15, 16].every(id => result.derived.get(id)?.clickable === true)
+    [3, 5, 9, 11].every(id => result.clickable.get(id) === false)
+    && [1, 2, 8, 14, 15, 16].every(id => result.clickable.get(id) === true)
     && closures === '1/2/1/2', `闭包 ${closures}`);
   check('byElement 恰有这 4 个元素,槽内那张(0)不单独成条目',
     [...m.byElement.keys()].sort().join(',') === 'e1,e2,e3,e4'

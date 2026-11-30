@@ -87,9 +87,12 @@ console.log('— 判定本体(直接建索引)—');
   //   沿目标右缘贴了 1 unit——这不算
   const sideOnly = [['T', 0, 2, 0], ['R', 8, 13, 0], ['L', -8, 2, 0]].map(mk);
   const index = buildOcclusionIndex(sideOnly);
-  const touch = index.lateralOf.get(0).map(t => t.side + ':' + t.by);
+  const hb = index.horizontalBlockedBy.get(0);
+  const touch = index.lateralRelations
+    .filter(r => r.left === 0 || r.right === 0)
+    .map(r => (r.left === 0 ? 'right' : 'left') + ':' + (r.left === 0 ? r.right : r.left));
   check('侧面不算:右邻只有侧面(厚度)贴到目标顶面的边线 → 不记为贴着',
-    JSON.stringify(touch) === '["left:2"]', JSON.stringify(touch));
+    JSON.stringify(touch) === '["left:2"]' && hb.right.length === 0, JSON.stringify(touch) + ' / ' + JSON.stringify(hb));
   check('侧面不算:目标只有左侧被贴 → 能拿', JSON.stringify(blockedIds(sideOnly)) === '[]');
 }
 {
@@ -127,9 +130,20 @@ console.log('— 判定本体(直接建索引)—');
   RULES.lateralBlock = true;
   check('被压判定按建索引时的规则走:开时建的索引仍挡,关时建的索引不挡',
     blockedAfter(indexOn, 1, new Set()) === true && blockedAfter(indexOff, 1, new Set()) === false);
-  check('开关关闭时,侧向邻牌不登记进「拿走后要重算谁」的名单(不改动 v3 的依赖关系)',
-    JSON.stringify(indexOn.coveredBy.get(0).includes(1)) === 'true'
-    && JSON.stringify(indexOff.coveredBy.get(0).includes(1)) === 'false');
+  check('依赖名单语义(v4.1 关系中心,2026-11-30 设计者确认 cover 不记横向):'
+    + 'coverBlocking / coverBlockedBy 纯覆盖(平铺一排互不压,两份索引都不含横向);'
+    + '横向名单 horizontalBlocking / horizontalBlockedBy 恒建(纯几何,与开关无关)',
+    indexOn.coverBlocking.get(0).indexOf(1) < 0 && indexOff.coverBlocking.get(0).indexOf(1) < 0
+    && indexOn.coverBlockedBy.get(0).indexOf(1) < 0
+    && indexOn.horizontalBlocking.get(1).left.indexOf(0) >= 0
+    && indexOn.horizontalBlockedBy.get(0).right.indexOf(1) >= 0
+    && indexOff.horizontalBlocking.get(1).left.indexOf(0) >= 0);
+  check('关系列表(v4.1):一排四张恰有 3 条横向关系,相邻角色正确',
+    indexOn.lateralRelations.length === 3
+    && JSON.stringify(indexOn.lateralRelations[0]) === JSON.stringify({ left: 0, right: 1, start: 2, end: 12 }));
+  check('消费方按 lateralOn 决定是否并入侧向依赖:开时「拿走左端 → 右邻解锁」由并集驱动'
+    + '(端到端见下方 Board 段);关时不并入(行为同 v3)',
+    indexOn.lateralOn === true && indexOff.lateralOn === false);
 }
 
 console.log('— Board 端到端 —');
@@ -212,14 +226,40 @@ console.log('— 性质 —');
     built > 0 && bad === 0, `违反 ${bad}`);
 }
 {
-  // 代理主观可点性 = 真值(感知子集上算出的侧向贴着与真值一致)
-  let conflicts = 0;
+  // 代理主观可拿性(v4,2026-11-30 起):感知阶段的出口表按风险偏向推断隐藏贴着者
+  // ⇒ 主观可拿 ⊆ 真值可拿(保守方向,差值 = 保守代价,允许 ≥ 0)。
+  // 危险方向「主观可拿而真值不可拿」必须为零(逐局面核对;完整版在 tests/perception-lateral)
+  const { perceive } = require('../temp/v3check/agent/Perception');
+  const { analyze } = require('../temp/v3check/agent/Analysis');
+  const truthClickableOf = b => b.clickableTiles().map(t => t.tileId);
+  const clone = lv => JSON.parse(JSON.stringify(lv));
+  const subjOf = b => {
+    const view = perceive(b);
+    const an = analyze(view);
+    return view.perceived.filter(t => an.clickable.get(t.tileId) === true).map(t => t.tileId);
+  };
+  let states = 0, dangerous = 0, conservative = 0;
   const els = Array.from({ length: 14 }, (_, i) => ({ elementId: 'u' + (i + 1), displayName: '', color: '#fff' }));
   for (let g = 0; g < 10; g++) {
-    const r = runAgent(new Board(buildFilledLevel(LAYOUT.board, LAYOUT.tiles, { elements: els, seed: 1000 + g })), { decision: ladderPolicy() });
-    conflicts += r.clickConflicts;
+    const lv = buildFilledLevel(LAYOUT.board, LAYOUT.tiles, { elements: els, seed: 1000 + g });
+    const r = runAgent(new Board(clone(lv)), { decision: ladderPolicy() });
+    const b = new Board(clone(lv));
+    for (const s of r.steps) {
+      const view = perceive(b);
+      const an = analyze(view);
+      const subj = view.perceived.filter(t => an.clickable.get(t.tileId) === true).map(t => t.tileId);
+      const truth = truthClickableOf(b);
+      states++;
+      if (!subj.every(id => truth.indexOf(id) >= 0)) dangerous++;
+      if (truth.some(id => subj.indexOf(id) < 0)) conservative++;
+      const p = b.pick(s.chosenTile);
+      if (!p.ok) break;
+      if (p.paired) { b.eliminate(p.paired[0], p.paired[1]); b.compactSlots(); }
+      if (b.isSlotFull() && !b.findSlotPair()) break;
+    }
   }
-  check('代理主观可点性与真值零冲突(test_layout 10 局默认梯)', conflicts === 0, `冲突 ${conflicts}`);
+  check(`沿默认梯 ${states} 个局面:主观可拿 ⊆ 真值可拿(危险方向 0;保守代价出现于 ${conservative} 个局面)`,
+    states > 0 && dangerous === 0, `危险方向违反 ${dangerous}`);
 }
 {
   // 求解器 soundness:朴素玩家合法清盘的盘 ⇒ 求解器必 SOLVED,且见证重放清盘(单层盘,v4 下有先后次序)

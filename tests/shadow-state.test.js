@@ -131,7 +131,7 @@ console.log('— 影子状态:与 Board 等价的轻量局面投影(P3 状态归
       guard++;
       const view = perceive(b);
       const analysis = analyze(view);
-      const ctx = { view, analysis, clickable: view.perceived.filter(t => analysis.derived.get(t.tileId)?.clickable === true), rng: () => 0.42 };
+      const ctx = { view, analysis, clickable: view.perceived.filter(t => analysis.clickable.get(t.tileId) === true), rng: () => 0.42 };
       const op = decideByLadder(defaultLadder, ctx);
       // 2026-11-29(侧向遮挡 v4):本性质测的是「影子 ≡ 板」,不是代理的棋力。尚未适配 v4 的代理
       // 会从匹配报告里选到被侧向贴住的牌,所以驱动器做两件事:

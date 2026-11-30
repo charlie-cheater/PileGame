@@ -171,7 +171,7 @@ console.log('— 等价性回归:遮挡关系索引法 ⇔ 全盘重算 —');
       if (view.perceived.length === 0) break;
       boards.push(view.perceived.map(t => ({ ...t })));
       const a = analyze(view);
-      const click = view.perceived.filter(t => a.derived.get(t.tileId).clickable);
+      const click = view.perceived.filter(t => a.clickable.get(t.tileId) === true);
       if (click.length === 0) break;
       const op = decideByLadder(defaultLadder, { view, analysis: a, clickable: click, rng: lcg(2000 + seed + step) });
       const r = b.pick(op.action.tileId); if (!r.ok) break;

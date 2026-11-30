@@ -107,8 +107,8 @@ export function visibilityAfter(
   removed: ReadonlySet<number>,
 ): TileVisibility {
   const covers: UnitRect[] = [];
-  for (const c of index.coversOf.get(target.tileId) ?? []) {
-    if (!removed.has(c.by)) covers.push(c.rect);
+  for (const c of index.coverDetailByBottom.get(target.tileId) ?? []) {
+    if (!removed.has(c.top)) covers.push(c.rect);
   }
   return visibilityOf(target, covers);
 }

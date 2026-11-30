@@ -122,15 +122,18 @@ export function runAgent(board: Board, params: AgentParams = {}): RunReport {
     const dealt = params.dealer ? params.dealer.assign(board, view) : 0;
     if (dealt > 0) view = perceive(board, { identifyThreshold: params.identifyThreshold });
     const analysis = analyze(view);
-    // 可点性对账在驱动侧做:主观 clickable 对真值(v3 等价定理,期望恒 0)
+    // 可点性对账在驱动侧做:主观 clickable 对真值。v4(2026-11-30)起主观按侧向
+    // 出口表保守判定(邻位上方有覆盖即推断有隐藏贴着者,风险偏向,设计者裁定)
+    // ——主观可拿 ⊆ 真值可拿,差值 = 保守代价,不再期望为 0;反方向(主观可拿
+    // 而真值不可拿)仍应为 0(tests/perception-lateral 有方向性核对)
     for (const t of view.perceived) {
-      if (analysis.derived.get(t.tileId)?.clickable !== board.getDerived(t.tileId)?.clickable) {
+      if ((analysis.clickable.get(t.tileId) === true) !== (board.getDerived(t.tileId)?.clickable ?? false)) {
         clickConflicts++;
       }
     }
 
     const clickable = view.perceived
-      .filter(t => analysis.derived.get(t.tileId)?.clickable === true);
+      .filter(t => analysis.clickable.get(t.tileId) === true);
     if (clickable.length === 0) return finish('no_clickable');
 
     // ③决策:decision(v2,Operation)优先 → 否则 legacy policy(tileId)

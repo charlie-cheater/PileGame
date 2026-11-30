@@ -49,7 +49,7 @@ function flatLevel() {
 function buildCtx(board, rng = () => 0.42) {
   const view = perceive(board);
   const analysis = analyze(view);
-  const clickable = view.perceived.filter(t => analysis.derived.get(t.tileId)?.clickable === true);
+  const clickable = view.perceived.filter(t => analysis.clickable.get(t.tileId) === true);
   return { view, analysis, clickable, rng };
 }
 
@@ -132,7 +132,7 @@ console.log('— 梯语义:slot-close / pair-complete / wander —');
     const preOk = picked.ok && bHeld.slotCount() === 1
       && held !== undefined && held.type === 'hold' && held.launcher.inSlot
       && held.target.tileId === 1 && held.target.revealCount > 0
-      && ctxHeld.analysis.derived.get(1)?.clickable === false;
+      && ctxHeld.analysis.clickable.get(1) === false;
     check('边界 A·前置:E1a 入槽;伴 E1b 被压 → MatchReport 记为 hold 型(launcher 在槽内,target = E1b)',
       preOk,
       `pick=${picked.reason ?? 'ok'} slot=${bHeld.slotCount()} type=${held?.type} launcherInSlot=${held?.launcher.inSlot} target=${held?.target?.tileId} targetClosure=${held?.target?.revealCount}`);
@@ -157,9 +157,9 @@ console.log('— 梯语义:slot-close / pair-complete / wander —');
     const ctxS = buildCtx(bSliver);
     const sliver = ctxS.analysis.matches.byElement.get('E1')?.[0];
     check('边界 B·前置:伴 E1b 可点,但闭包不为 0(被细条盖住)',
-      ctxS.analysis.derived.get(1)?.clickable === true
+      ctxS.analysis.clickable.get(1) === true
       && (ctxS.analysis.closureSize.get(1) ?? 0) > 0,
-      `clickable=${ctxS.analysis.derived.get(1)?.clickable} closure=${ctxS.analysis.closureSize.get(1)}`);
+      `clickable=${ctxS.analysis.clickable.get(1)} closure=${ctxS.analysis.closureSize.get(1)}`);
     check('边界 B:类型看可点性 → close 型(峰值 1,计划只有「拿伴」一步)',
       sliver !== undefined && sliver.type === 'close' && sliver.matchCost === 1
       && sliver.cost.picks.join(',') === '1',
@@ -183,7 +183,7 @@ console.log('— 梯语义:slot-close / pair-complete / wander —');
     slot: [], exposure: new Map(), totalPileCount: 2 };
   const aQ = analyze(sv);
   const ctxQ = { view: sv, analysis: aQ,
-    clickable: sv.perceived.filter(t => aQ.derived.get(t.tileId)?.clickable), rng: () => 0.42 };
+    clickable: sv.perceived.filter(t => aQ.clickable.get(t.tileId) === true), rng: () => 0.42 };
   check('pair-complete:未识别(?)双亮不触发', pairCompleteRung.decide(ctxQ) === null);
 
   // wander:全独元素盘(无任何配对信号)→ 触发;另两梯让位

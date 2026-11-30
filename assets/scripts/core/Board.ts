@@ -223,7 +223,15 @@ export class Board {
     const index = this.occlusionIndex;
     const derivedMap = new Map(this.derivedMap);
     const byTile = new Map(this.visibleState.byTile);
-    for (const id of index.coveredBy.get(x.tileId) ?? []) {
+    // 受影响的牌 = 派生态依赖 x 的牌:被它(覆盖)压着的牌 ∪ 顶面贴着它左右的同层牌
+    // (v4 侧向遮挡开启时;纵向 coverBlocking 与横向 horizontalBlocking 都来自遮挡索引)
+    const hb = index.lateralOn ? (index.horizontalBlocking.get(x.tileId) ?? { left: [], right: [] }) : { left: [], right: [] };
+    const affected = new Set([
+      ...(index.coverBlocking.get(x.tileId) ?? []),
+      ...hb.left,
+      ...hb.right,
+    ]);
+    for (const id of affected) {
       const t = this.tiles[id];
       if (t.status !== 'pile') continue;   // 先前已被拿走的牌:不在牌堆上,不受影响
       derivedMap.set(id, deriveAfter(index, t, this.offPile));

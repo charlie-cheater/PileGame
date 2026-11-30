@@ -22,8 +22,8 @@
 //   (不再另建 OcclusionTopology)、同类归组只做一次;各产出逐项不变。
 // ============================================================================
 
-import { TileDerived, UnitRect } from '../core/tile';
-import { coversAny, buildOcclusionIndex, deriveOcclusion, blockedAfter, coverRectOf, unionArea,
+import { UnitRect } from '../core/tile';
+import { coversAny, buildOcclusionIndex, deriveOcclusion, deriveAfter, blockedAfter, coverRectOf, unionArea,
   OcclusionIndex } from '../core/Occlusion';
 import { computeDepths, DepthReport } from '../core/Depth';
 import { SLOT_COUNT } from '../core/Board';
@@ -37,24 +37,25 @@ export interface OcclusionEdge {
   crossLayer: boolean;
 }
 
-/** ②分析的产物:只含③决策与④操作实际读取的数据(2026-11-24) */
+/** ②分析的产物:只含③决策与④操作实际读取的数据(2026-11-24)。
+ *  纵向阻拦的两向数据(coverBlocking / coverBlockedBy)不在此重复投影——
+ *  直接读 occlusion 索引(v4.1,2026-11-30 设计者裁定) */
 export interface AnalysisResult {
-  /** 每张感知牌的直接遮挡者 tileId 列表(谁压着我;由遮挡关系索引导出) */
-  blockersOf: Map<number, number[]>;
-  /** 每张感知牌直接遮挡的牌 tileId 列表(我压着谁;揭示预演的目标集;
-   *  由遮挡关系索引导出) */
-  occludesOf: Map<number, number[]>;
   /** tileId → 遮挡传递闭包大小 = 全部揭露该牌需先移除的牌数
-   *  (感知子集口径;沿 blockersOf 做记忆化 DFS,成员与匹配消耗的挖掘区
+   *  (感知子集口径;沿索引的 coverBlockedBy 做记忆化 DFS,成员与匹配消耗的挖掘区
    *  同出 makeClosureIndex。2026-11-23 起作为匹配消耗的挖掘计量——闭包同时
    *  涵盖扇入宽度与链深,取代"最长链深度"代理:被 3 张浅牌同压 → 3,
    *  被单链深埋 3 层 → 3) */
   closureSize: Map<number, number>;
-  /** 主观派生态:blocked / clickable / 逻辑矩形 */
-  derived: Map<number, TileDerived>;
-  /** 遮挡关系索引(2026-11-24):感知集内「谁压着谁、压住哪块、是否侧边擦及」的结构部分,
-   *  由 derived 的同一次收集得出。消除模拟与揭示预演按「移除若干张后再判被压」
-   *  查询它(blockedAfter),不必每次全盘重算——同一次分析内各模拟共用 */
+  /** 主观可拿性缓存:感知集每张牌「代理认为能否直接拿到」。
+   *  = 未被纵向压 且 至少一侧空(出口表保守判定,v4)⇒ 主观可拿 ⊆ 真值可拿。
+   *  blocked 为其补(感知集条目内恒互补),不再单独存;矩形几何随牌位可算,不入缓存 */
+  clickable: Map<number, boolean>;
+  /** 遮挡关系索引(2026-11-24):感知集内邻接关系与其引申阻拦的结构部分
+   *  (coverRelations / lateralRelations + 四份按角色名单),由同一次
+   *  收集得出。消除模拟与揭示预演按「移除若干张后再判被压」查询它(blockedAfter),
+   *  不必每次全盘重算——同一次分析内各模拟共用;纵向阻拦的两向查询
+   *  (coverBlocking / coverBlockedBy)亦直接读它 */
   occlusion: OcclusionIndex;
   /** 同类归组报告(随分析产出) */
   groups: GroupReport;
@@ -78,31 +79,40 @@ export interface StructureExtras {
  *  不产出 edges / depth / reveal(决策不读),需要时另调 analyzeStructure。
  *
  *  同一次分析内不重复计算(2026-11-24;各产出逐项不变):遮挡关系只收集一次
- *  ——派生态与遮挡邻接(blockersOf / occludesOf)都出自同一份索引;闭包成员只
+ *  ——派生态出自同一份索引;闭包成员只
  *  求一次——闭包大小与匹配消耗的挖掘区共用;同类归组只做一次 */
 export function analyze(view: SubjectiveView): AnalysisResult {
   const tiles = view.perceived;
 
   // 遮挡关系只收集一次:索引(结构)+ 派生态(由索引逐牌求面积)
   const occlusion = buildOcclusionIndex(tiles);
-  const derived = deriveOcclusion(occlusion, tiles);
 
-  // 遮挡邻接 = 索引的两份投影(键按感知序;列表内亦按感知序,与原先的成对循环相同)
-  const blockersOf = new Map<number, number[]>();
-  const occludesOf = new Map<number, number[]>();
-  for (const t of tiles) {
-    blockersOf.set(t.tileId, (occlusion.coversOf.get(t.tileId) ?? []).map(c => c.by));
-    occludesOf.set(t.tileId, [...(occlusion.coveredBy.get(t.tileId) ?? [])]);
+  // 侧向出口表(v4,感知阶段产物)→ 主观可拿性:两侧都还有贴着者(看得见的,
+  // 或按风险偏向推断的看不见的)的牌不能拿。推断口径 = 邻位上方有覆盖即判有
+  // (2026-11-30 设计者裁定)⇒ 主观可拿 ⊆ 真值可拿,差为保守代价(方向性:
+  // 不会把不能拿的判成能拿)。规则关闭时感知阶段不出表,此处跳过(v3 行为)
+  // 主观可拿性缓存:未被纵向压(索引派生)且未被横向两侧同时贴住(出口表门控)。
+  // 出口表的保守判定(v4)⇒ 主观可拿 ⊆ 真值可拿,差为保守代价(方向性:不会把
+  // 不能拿的判成能拿)。规则关闭时无出口表,缓存 = 纵向判定(v3 行为)
+  const none = new Set<number>();
+  const clickable = new Map<number, boolean>();
+  for (const t of tiles) clickable.set(t.tileId, deriveAfter(occlusion, t, none).clickable);
+  if (view.lateral) {
+    for (const [id, s] of view.lateral) {
+      const leftBlocked = s.left.visible.length + s.left.hidden.length > 0;
+      const rightBlocked = s.right.visible.length + s.right.hidden.length > 0;
+      if (leftBlocked && rightBlocked && clickable.get(id)) clickable.set(id, false);
+    }
   }
 
   // 揭露闭包:传递闭包大小 = 闭包成员数(DAG 无环)。成员由记忆化 DFS 求得,
-  // 下面匹配消耗的挖掘区用的是同一份
-  const closureOf = makeClosureIndex(blockersOf);
+  // 下面匹配消耗的挖掘区用的是同一份(输入 = 索引的纵向阻拦反向名单)
+  const closureOf = makeClosureIndex(occlusion.coverBlockedBy);
   const closureSize = new Map<number, number>();
   for (const t of tiles) closureSize.set(t.tileId, closureOf(t.tileId).length);
 
   // 组装:基础结构先行,派生报告依序产出(均消费 analysis 本体)
-  const analysis = { blockersOf, occludesOf, closureSize, derived, occlusion } as AnalysisResult;
+  const analysis = { closureSize, clickable, occlusion } as AnalysisResult;
   analysis.groups = groupByIdentity(view, analysis);
   analysis.matches = matchOpportunities(view, analysis, analysis.groups, closureOf);
   return analysis;
@@ -144,7 +154,7 @@ export interface ExclusiveCover {
 export interface RevealUtility {
   /** tileId → 独占遮挡数(感知子集口径,真实值的下界;全部感知牌入表,无为 0)。
    *  独占 = 至少一像素仅由它覆盖 = exclusivePairs 按 above 计数;
-   *  与 occludesOf(全部投影遮挡)的差 = 冗余覆盖被剔除,二者非重复 */
+   *  与索引 coverBlocking(全部投影)的差 = 冗余覆盖被剔除,二者非重复 */
   count: Map<number, number>;
   /** 全场最大值(0 = 无任何独占遮挡) */
   max: number;
@@ -243,7 +253,7 @@ function revealUtility(view: SubjectiveView, edges: ReadonlyArray<OcclusionEdge>
  * 净占用峰值)为准,两者不必有大小关系。
  */
 export function flatCostOf(tileId: number, analysis: AnalysisResult): number {
-  if (analysis.derived.get(tileId)?.clickable === true) return 1;
+  if (analysis.clickable.get(tileId) === true) return 1;
   return 1 + (analysis.closureSize.get(tileId) ?? 0);
 }
 
@@ -296,7 +306,7 @@ function groupByIdentity(view: SubjectiveView, analysis: AnalysisResult): GroupR
     if (t.elementId === UNKNOWN_ELEMENT) { unknown++; continue; }
     ensure(t.elementId).pile.push({
       tileId: t.tileId,
-      clickable: analysis.derived.get(t.tileId)?.clickable === true,
+      clickable: analysis.clickable.get(t.tileId) === true,
     });
   }
   for (const s of view.slot) ensure(s.elementId).slot.push(s.tileId);
@@ -317,7 +327,7 @@ function groupByIdentity(view: SubjectiveView, analysis: AnalysisResult): GroupR
  *  匹配消耗的挖掘区、消除模拟的挖牌候选同出此一处(2026-11-24 起不再为
  *  closureSize 另建 OcclusionTopology——那只为取 allBlockers 的长度)。 */
 function makeClosureIndex(
-  blockersOf: ReadonlyMap<number, ReadonlyArray<number>>,
+  coverBlockedBy: ReadonlyMap<number, ReadonlyArray<number>>,
 ): (id: number) => number[] {
   const memo = new Map<number, number[]>();
   return (id: number): number[] => {
@@ -325,7 +335,7 @@ function makeClosureIndex(
     if (hit) return hit;
     const set = new Set<number>();
     const walk = (x: number): void => {
-      for (const b of blockersOf.get(x) ?? []) {
+      for (const b of coverBlockedBy.get(x) ?? []) {
         if (!set.has(b)) { set.add(b); walk(b); }
       }
     };
@@ -566,7 +576,7 @@ function opportunityOf(
   const region = [...regionSet].sort((a, b) => a - b);
 
   const sim = simulateMatch(view, launcher.tileId, target.tileId, region, closureOf,
-    analysis.occlusion, analysis.derived);
+    analysis.occlusion, analysis.clickable);
 
   return {
     elementId, pairId: pairIdOf(launcher, target), launcher, target,
@@ -598,7 +608,7 @@ export function verifyMatches(
   pairs: ReadonlyArray<MatchOpportunity>,
 ): MatchOpportunity[] {
   if (pairs.length === 0) return [];
-  const closureOf = makeClosureIndex(analysis.blockersOf);
+  const closureOf = makeClosureIndex(analysis.occlusion.coverBlockedBy);
   return pairs.map(p => opportunityOf(view, analysis, closureOf, p.elementId, p.launcher, p.target));
 }
 
@@ -606,7 +616,7 @@ export function verifyMatches(
 
 /**
  * 模拟用的可点性状态(2026-11-24,消除模拟提速):
- *   · 初始:各牌是否被压直接取主分析算好的 derived(不重算)
+ *   · 初始:各牌是否可点直接取主分析的可拿性缓存(不重算)
  *   · remove(x):记入已移除集;只重算「被 x 压着、且此刻仍被压」的牌
  *     ——x 不压的牌不受影响;已可点的牌不会变回不可点(P1 单调性)
  *   · clickable():按 tileId 升序返回未移除且未被压的牌
@@ -618,18 +628,22 @@ export function verifyMatches(
 function createClickTracker(
   view: SubjectiveView,
   occlusion: OcclusionIndex,
-  derived: Map<number, TileDerived>,
+  clickable: Map<number, boolean>,
 ) {
   const removed = new Set<number>();
   const blocked = new Map<number, boolean>();
   for (const t of view.perceived) {
-    blocked.set(t.tileId, derived.get(t.tileId)?.blocked ?? true);
+    blocked.set(t.tileId, clickable.get(t.tileId) !== true);
   }
   return {
     removed,
     remove(id: number): void {
       removed.add(id);
-      for (const t of occlusion.coveredBy.get(id) ?? []) {
+      // 受影响的牌 = 被 id(覆盖)压着的 ∪ 顶面贴着 id 左右的(v4 侧向遮挡开启时;
+      // 纵向 coverBlocking 与横向 horizontalBlocking 都来自遮挡索引,可能重叠——重复重算幂等)
+      const hb = occlusion.lateralOn ? (occlusion.horizontalBlocking.get(id) ?? { left: [], right: [] }) : { left: [], right: [] };
+      const deps = [...(occlusion.coverBlocking.get(id) ?? []), ...hb.left, ...hb.right];
+      for (const t of deps) {
         if (!blocked.get(t)) continue;
         blocked.set(t, blockedAfter(occlusion, t, removed));
       }
@@ -688,7 +702,7 @@ const SIM_STRATEGIES: ReadonlyArray<SimStrategy> = ['dig-only', 'settle-first'];
  *
  * 状态:removed = 已拿走的牌。可点性 =「感知集 − removed」上的被压判定。
  * 2026-11-24 起不再每步全盘重算,改用遮挡关系索引增量维护(结果与全盘重算
- * 严格等价,见 createClickTracker):初始状态直接取主分析算好的 derived;
+ * 严格等价,见 createClickTracker):初始状态直接取主分析的可拿性缓存;
  * 此后每拿走一张牌,只有被这张牌压着的牌可能变化,且被压只会变为可点
  * (P1 单调性)——已可点的牌不再重算。每步从约 30 次求面积降到约 2~3 次。
  * 槽内牌的身份:模拟开始时已有的取自 view.slot;模拟中拿进来的取自主观视图
@@ -716,7 +730,7 @@ export function simulateMatch(
   region: ReadonlyArray<number>,
   closureOf: (id: number) => number[],
   occlusion: OcclusionIndex,
-  derived: Map<number, TileDerived>,
+  clickable: Map<number, boolean>,
   /** 只跑指定策略(测试对照用);缺省 = 全部策略取峰值最小者 */
   only: SimStrategy | null = null,
 ): MatchSimulation {
@@ -752,7 +766,7 @@ export function simulateMatch(
     let pairPicks = 0;
 
     /** 已移除集 + 各牌当前是否被压(增量维护,见 createClickTracker) */
-    const tracker = createClickTracker(view, occlusion, derived);
+    const tracker = createClickTracker(view, occlusion, clickable);
     const removed = tracker.removed;
     /** 当前主观可点牌(升序) */
     const clickableNow = (): number[] => tracker.clickable();
@@ -954,9 +968,9 @@ const ACTIVATION_VALUE = { closes: 1.0, pairs: 0.8, lone: 0.2 } as const;
  * 口径:
  *   · 假设集合 = perceived \ {removed}。2026-11-24 起不再全盘重算:移除一张牌
  *     只可能让它直接压着的牌(即下面的 targets)改变可点性,其余牌沿用主分析的
- *     derived;targets 逐张查遮挡关系索引(blockedAfter),与在假设集合上重算
+ *     可拿性缓存;targets 逐张查遮挡关系索引(blockedAfter),与在假设集合上重算
  *     computeOcclusion 严格等价
- *   · 只看 occludesOf(removed) 的直接目标,不看传递闭包
+ *   · 只看「我纵向阻拦(coverBlocking)的牌 + 我横向贴着的牌」的直接目标,不看传递闭包
  *   · clickable = 原 blocked ∧ 假设集合上 clickable;其余(暴露增加但仍被压)
  *     归 nonClickable
  *   · 激活判据(主观):closes 看槽内同元素,或与本次拿的这张同元素
@@ -969,7 +983,7 @@ const ACTIVATION_VALUE = { closes: 1.0, pairs: 0.8, lone: 0.2 } as const;
  *   这正是⑤预期的惊讶来源,不是 bug;hiddenRisk 字段为其量化预留位。
  *
  * 不预演深度:只做这一步(拿 removed → 看直接覆盖),不套娃;预算 = 广度
- *   即 occludesOf(removed) 的长度,布局规则下单次揭露 ≤ 4 张,无需截断。
+ *   即目标集的长度,布局规则下单次揭露 ≤ 4 张,无需截断。
  */
 export function simulateReveal(
   removed: number,
@@ -980,7 +994,7 @@ export function simulateReveal(
   const occlusion = analysis.occlusion;
   const byId = new Map(view.perceived.map(t => [t.tileId, t]));
   const clickableNow = new Set<number>(
-    view.perceived.filter(t => analysis.derived.get(t.tileId)?.clickable === true)
+    view.perceived.filter(t => analysis.clickable.get(t.tileId) === true)
       .map(t => t.tileId));
   const slotElems = new Set(view.slot.map(s => s.elementId));
   // 被拿的牌入槽后即是其同元素的伴(身份未识别时无从判断)
@@ -989,18 +1003,25 @@ export function simulateReveal(
     ? removedTile.elementId : undefined;
 
   // 直接目标中,预演后变可点的牌(先收集,再逐张判激活——pairs 需要同批结果)
-  const targets = [...(analysis.occludesOf.get(removed) ?? [])].sort((a, b) => a - b);
+  // v4:目标集 = 我压着的(覆盖)+ 我贴着的(侧向遮挡开启时)——拿走一张牌,
+  // 两个方向的牌的可拿性都可能变化
+  const hb = occlusion.lateralOn ? (occlusion.horizontalBlocking.get(removed) ?? { left: [], right: [] }) : { left: [], right: [] };
+  const targets = [...new Set([
+    ...(analysis.occlusion.coverBlocking.get(removed) ?? []),
+    ...hb.left,
+    ...hb.right,
+  ])].sort((a, b) => a - b);
   const became: number[] = [];
   const nonClickable: ForecastNonClickable[] = [];
   for (const t of targets) {
-    const wasBlocked = analysis.derived.get(t)?.clickable !== true;
+    const wasBlocked = analysis.clickable.get(t) !== true;
     const nowClickable = !blockedAfter(occlusion, t, gone);
     if (wasBlocked && nowClickable) {
       became.push(t);
     } else {
       // near:剩余直接遮挡者里有主观可点牌(仅对原本被压、预演后仍被压的目标)
       if (wasBlocked) {
-        const rest = (analysis.blockersOf.get(t) ?? []).filter(b => b !== removed);
+        const rest = (analysis.occlusion.coverBlockedBy.get(t) ?? []).filter(b => b !== removed);
         nonClickable.push({ tileId: t, near: rest.some(b => clickableNow.has(b)) });
       }
     }

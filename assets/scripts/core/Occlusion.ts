@@ -1,6 +1,13 @@
 // ============================================================================
 // Occlusion.ts — 遮挡判定(v3 并集口径 + v4 侧向遮挡,纯逻辑实现)
 //
+// 命名表(2026-11-30 设计者裁定):
+//   Occlusion   —— 游戏规则中「拾取遮挡」的总概念(本模块与索引名,不作字段名)
+//   lateral     —— 同层横向邻接(顶面贴着); lateralBlock  —— 其引申的横向阻拦
+//   cover       —— 跨层纵向邻接(顶面覆盖); coverBlock   —— 其引申的纵向阻拦
+//   coverBlock 的两向数据在 OcclusionIndex:coverBlocking(我阻拦)/ coverBlockedBy(阻拦我)
+//   口径原则:cover 只记上下层级覆盖,横向遮挡单列(不混入 cover 语义的字段)
+//
 // 口径沿革:
 //   v2.x(2026-11-18~19):blocked ⇔ ∃ 单一遮挡者覆盖 > 阈值(不求和)
 //   v3(2026-11-22 设计确认):多张牌遮挡同一张牌时计算**总遮挡**——
@@ -14,8 +21,11 @@
 //     左 / 右侧且有长度的重叠,即该侧被贴;**两侧都被贴** → 挡。只碰一个点不算,
 //     侧面不算(只计顶面与顶面相邻),跨层不计。参照 Mahjong Solitaire 的取牌规则,
 //     让同层牌也有先后次序。RULES.lateralBlock 可关(关闭 = v3 行为)。
-//     结构上:索引多一张 lateralOf 表;侧向依赖一并登记进 coveredBy,于是「拿走一张牌
-//     后重算受影响的牌」的各处调用方(Board 增量刷新、代理的消除模拟)自动跟上。
+//   v4.1(2026-11-30 设计者标注重构目标):索引以**关系为中心**重组——邻接关系列表
+//     (coverRelations / lateralRelations)为单一事实源,按角色命名的双向名单
+//     (coverBlocking / coverBlockedBy / horizontalBlocking / horizontalBlockedBy)
+//     与按 bottom 分组的贡献缓存均为其派生;「拿走一张牌后重算受影响的牌」的各处
+//     调用方(Board 增量刷新、代理的消除模拟、揭示预演)显式取纵向 ∪ 横向并集。
 //
 // 成对谓词(v3 起按用途拆分,禁止混用):
 //   · coversAny(o,t)  —— o 对 t 有任意正面积覆盖贡献(z 更高,含同层
@@ -94,11 +104,19 @@ function intersectRect(a: UnitRect, b: UnitRect): UnitRect | null {
 }
 
 /** 轴对齐矩形集合的精确并集面积(坐标压缩 + 格胞中点采样;整数坐标无边界歧义)。
- *  blocked(v3 并集)与 Visibility(暴露扣减)共用。 */
+ *  blocked(v3 并集)与 Visibility(暴露扣减)共用。
+ *  2026-11-30:坐标收集改显式循环——原 flatMap 不在工程编译目标的 lib 内,
+ *  曾产生 12 条类型错误(级联);逻辑不变,输出逐值相同 */
 export function unionArea(rects: ReadonlyArray<UnitRect>): number {
   if (rects.length === 0) return 0;
-  const xs = Array.from(new Set(rects.flatMap(r => [r.x, r.x + r.w]))).sort((a, b) => a - b);
-  const ys = Array.from(new Set(rects.flatMap(r => [r.y, r.y + r.h]))).sort((a, b) => a - b);
+  const xsCoords: number[] = [];
+  const ysCoords: number[] = [];
+  for (const r of rects) {
+    xsCoords.push(r.x, r.x + r.w);
+    ysCoords.push(r.y, r.y + r.h);
+  }
+  const xs = Array.from(new Set(xsCoords)).sort((a, b) => a - b);
+  const ys = Array.from(new Set(ysCoords)).sort((a, b) => a - b);
   let area = 0;
   for (let i = 0; i < xs.length - 1; i++) {
     for (let j = 0; j < ys.length - 1; j++) {
@@ -151,19 +169,22 @@ export function occlusionArea(occluder: OcclusionSubject, target: OcclusionSubje
   return overlapArea(coverRectOf(occluder, target) ?? { x: 0, y: 0, w: 0, h: 0 }, faceRectOf(target));
 }
 
-// ─────────────────────────── 遮挡关系索引(v3 口径的结构部分) ───────────────────────────
+// ─────────────────────────── 遮挡关系索引(关系中心表示) ───────────────────────────
 
-/** 一条覆盖贡献:遮挡者 by 投在本牌顶面上的矩形 rect,及是否跨层侧边擦及 */
-export interface CoverContribution {
-  /** 遮挡者 tileId */
-  by: number;
-  /** 覆盖贡献矩形(= coverRectOf(遮挡者, 本牌)) */
+/** 一条纵向邻接关系(v4.1):top 的覆盖投在 bottom 顶面上的矩形 rect */
+export interface CoverRelation {
+  /** 关系中位于上方的牌 */
+  top: number;
+  /** 关系中位于下方的牌 */
+  bottom: number;
+  /** 覆盖贡献矩形(top 的 totalRect/faceRect 与 bottom 顶面的交集) */
   rect: UnitRect;
-  /** 遮挡者跨层且其侧面擦及本牌顶面(侧边免阈条款) */
+  /** 跨层且 top 的侧面擦及 bottom 顶面(纵向阻拦免阈条款的判定输入) */
   sideTouch: boolean;
 }
 
-/** 一条侧向贴着(v4):同层牌 by 的顶面贴到本牌顶面的 side 侧;lo / hi = 贴着段的纵向范围(半开) */
+/** 一条侧向贴着(v4):同层牌 by 的顶面贴到本牌顶面的 side 侧;lo / hi = 贴着段的纵向范围(半开)。
+ *  仍由 collectLateral 返回(遮挡拓扑 / 感知出口表按牌取贴着者时用) */
 export interface LateralTouch {
   /** 贴着的邻牌 tileId */
   by: number;
@@ -172,67 +193,117 @@ export interface LateralTouch {
   hi: Unit;
 }
 
-/** 遮挡关系索引:固定牌位下「谁压着谁」的全部结构信息,与被压判定的阈值部分相分离。
- *  同一盘面的多次「移除若干张后再判被压」(消除模拟、揭示预演)共用一份,
- *  不必每次全盘重算。 */
+/** 一条横向邻接关系(v4.1):left 的右边线与 right 的左边线相贴,贴着段 [start, end) */
+export interface LateralRelation {
+  /** 关系中位于左方的牌 */
+  left: number;
+  /** 关系中位于右方的牌 */
+  right: number;
+  /** 贴着段的起点(两顶面纵向重叠的起点) */
+  start: Unit;
+  /** 贴着段的终点(半开) */
+  end: Unit;
+}
+
+/** 遮挡关系索引:固定牌位下的邻接关系与其引申阻拦的全部结构信息,与被压判定的
+ *  阈值部分相分离。同一盘面的多次「移除若干张后再判被压」(消除模拟、揭示预演)
+ *  共用一份,不必每次全盘重算。
+ *  口径原则(2026-11-30 设计者确认):**cover 只记上下层级的覆盖性遮挡,
+ *  同层的横向遮挡单列**,不混入 cover 语义的字段。
+ *  表示法(v4.1,2026-11-30 设计者标注重构目标):**邻接关系列表为单一事实源**,
+ *  按角色命名的双向名单与按 bottom 分组的贡献缓存均为其派生。 */
 export interface OcclusionIndex {
-  /** tileId → 全部覆盖贡献(所有 z 更高的 pile 牌) */
-  coversOf: Map<number, CoverContribution[]>;
-  /** tileId(遮挡者)→ 派生态依赖它的牌:它直接压着的牌,加上(侧向遮挡开启时)
-   *  顶面贴着其左 / 右侧的同层牌。拿走它之后,这些牌的被压判定要重算 */
-  coveredBy: Map<number, number[]>;
-  /** tileId → 顶面贴着它左 / 右侧的同层牌(纯几何,与开关无关;拿走某张后靠 removed 剔除) */
-  lateralOf: Map<number, LateralTouch[]>;
+  // ── 纵向 cover ──
+  /** 全部纵向邻接关系(top 覆盖 bottom)——单一事实源 */
+  coverRelations: CoverRelation[];
+  /** id 作为 top:其覆盖阻拦的全部 bottom */
+  coverBlocking: Map<number, number[]>;
+  /** id 作为 bottom:覆盖阻拦它的全部 top */
+  coverBlockedBy: Map<number, number[]>;
+  // ── 横向 lateral ──
+  /** 全部横向邻接关系(left 与 right 相贴)——单一事实源 */
+  lateralRelations: LateralRelation[];
+  /** id 作为横向遮挡者:其左侧 / 右侧被它挡住的邻牌 */
+  horizontalBlocking: Map<number, { left: number[]; right: number[] }>;
+  /** id 作为被横向遮挡者:其左侧 / 右侧挡住它的邻牌 */
+  horizontalBlockedBy: Map<number, { left: number[]; right: number[] }>;
+  // ── 规则开关与派生缓存 ──
   /** 建索引时侧向遮挡是否开启:被压判定按建索引时的规则走,不随 RULES 事后变化 */
   lateralOn: boolean;
+  /** 派生缓存(由 coverRelations 构建,非独立事实源):bottom → 其各 top 的覆盖贡献明细。
+   *  供被压判定(并集面积 + 免阈条款)与可见性按 bottom 取剩余贡献 */
+  coverDetailByBottom: Map<number, Array<{ top: number; rect: UnitRect; sideTouch: boolean }>>;
   /** 全部牌的 tileId,升序(按它遍历即得升序的可点集) */
   order: number[];
 }
 
 /**
- * 收集遮挡关系(v3 + v4 口径的结构部分;computeOcclusion 的前半步)。
- * 对每张牌累计:全部 z 更高 pile 牌的覆盖贡献矩形、是否跨层侧边擦及,以及侧向贴着。
+ * 收集遮挡关系(v3 + v4 口径的结构部分;computeOcclusion 的前半步):
+ * 一次遍历同时产出纵向邻接关系(coverRelations)、横向邻接关系(lateralRelations)、
+ * 按角色命名的双向名单,以及被压判定与可见性的按 bottom 贡献缓存。
  * 覆盖规则与 2026-11-22 裁定的 v3 并集口径同源;2026-11-24 把「收集」与「逐牌求面积」
- * 拆开供索引复用(消除模拟提速,方案甲);2026-11-29 加 v4 侧向贴着。
+ * 拆开供索引复用(消除模拟提速,方案甲);2026-11-29 加 v4 侧向贴着;
+ * 2026-11-30 起以关系为中心重组(设计者标注重构目标)。
  */
 function collectCovers(tiles: ReadonlyArray<Tile>): OcclusionIndex {
   const index: OcclusionIndex = {
-    coversOf: new Map(), coveredBy: new Map(), lateralOf: new Map(), lateralOn: RULES.lateralBlock, order: [],
+    coverRelations: [], coverBlocking: new Map(), coverBlockedBy: new Map(),
+    lateralRelations: [], horizontalBlocking: new Map(), horizontalBlockedBy: new Map(),
+    coverDetailByBottom: new Map(),
+    lateralOn: RULES.lateralBlock, order: [],
   };
   for (const t of tiles) {
-    index.coversOf.set(t.tileId, []);
-    index.coveredBy.set(t.tileId, []);
+    index.coverBlocking.set(t.tileId, []);
+    index.coverBlockedBy.set(t.tileId, []);
+    index.horizontalBlocking.set(t.tileId, { left: [], right: [] });
+    index.horizontalBlockedBy.set(t.tileId, { left: [], right: [] });
+    index.coverDetailByBottom.set(t.tileId, []);
     index.order.push(t.tileId);
   }
 
-  const accumulate = (o: OcclusionSubject, target: Tile): void => {
-    const c = coverRectOf(o, target);
-    if (!c) return;
-    const sideTouch = o.layer > target.layer && overlapArea(sideRectOf(o), faceRectOf(target)) > 0;
-    index.coversOf.get(target.tileId)!.push({ by: o.tileId, rect: c, sideTouch });
-    index.coveredBy.get(o.tileId)!.push(target.tileId);
+  const pushCover = (rel: CoverRelation): void => {
+    index.coverRelations.push(rel);
+    index.coverBlocking.get(rel.top)!.push(rel.bottom);
+    index.coverBlockedBy.get(rel.bottom)!.push(rel.top);
+    index.coverDetailByBottom.get(rel.bottom)!.push({ top: rel.top, rect: rel.rect, sideTouch: rel.sideTouch });
+  };
+  const pushLateral = (rel: LateralRelation): void => {
+    index.lateralRelations.push(rel);
+    index.horizontalBlocking.get(rel.right)!.left.push(rel.left);
+    index.horizontalBlocking.get(rel.left)!.right.push(rel.right);
+    index.horizontalBlockedBy.get(rel.left)!.right.push(rel.right);
+    index.horizontalBlockedBy.get(rel.right)!.left.push(rel.left);
   };
 
+  // 纵向 cover:z 高者盖低者(isAbove 已在 coverRectOf 内判);跨层侧边擦及记入关系
   for (let i = 0; i < tiles.length; i++) {
     for (let j = i + 1; j < tiles.length; j++) {
       const A = tiles[i];
       const B = tiles[j];
       if (A.status !== 'pile' || B.status !== 'pile') continue;
-      accumulate(B, A);   // isAbove 已在 coverRectOf 内判
-      accumulate(A, B);
+      const o = isAbove(B, A) ? B : A;
+      const target = isAbove(B, A) ? A : B;
+      const rect = coverRectOf(o, target);
+      if (!rect) continue;
+      pushCover({
+        top: o.tileId,
+        bottom: target.tileId,
+        rect,
+        sideTouch: o.layer > target.layer && overlapArea(sideRectOf(o), faceRectOf(target)) > 0,
+      });
     }
   }
-  index.lateralOf = collectLateral(tiles);
-  if (index.lateralOn) {
-    // 侧向依赖登记进 coveredBy:拿走 b 之后,贴着它的 a 的被压判定要重算
-    // (Board 增量刷新、代理的消除模拟都按 coveredBy 找「受影响的牌」)
-    for (const [a, touches] of index.lateralOf) {
-      for (const c of touches) {
-        const dependents = index.coveredBy.get(c.by)!;
-        if (dependents.indexOf(a) < 0) dependents.push(a);     // 不用 includes:工程编译目标的 lib 不含它
-      }
+
+  // 横向 lateral:由共享几何函数导出(它按「被贴牌 → 贴着者 + 侧别」组织;
+  // 每对在其两侧各记一条,这里只取 right 侧视角,每对恰重塑为一条关系)
+  const lat = collectLateral(tiles);
+  for (const [a, touches] of lat) {
+    for (const c of touches) {
+      if (c.side !== 'right') continue;
+      pushLateral({ left: a, right: c.by, start: c.lo, end: c.hi });
     }
   }
+
   index.order.sort((a, b) => a - b);
   return index;
 }
@@ -266,39 +337,22 @@ export function collectLateral(
   return table;
 }
 
-/** 剩余覆盖贡献下的被压判定(computeOcclusion 的后半步,对单张牌)。
- *  blocked ⇔ 剩余贡献里有跨层侧边擦及,或 剩余覆盖并集 / 顶面面积 > 阈值,
- *  或(v4,索引带侧向贴着时)左右两侧都还有贴着的邻牌 */
-function isBlockedBy(
-  covers: ReadonlyArray<CoverContribution>,
-  removed: ReadonlySet<number>,
-  lateral: ReadonlyArray<LateralTouch> = [],
-): boolean {
+/** 被压判定(computeOcclusion 的后半步,对单张牌,按索引取数):
+ *  blocked ⇔ 纵向:剩余覆盖贡献里有跨层侧边擦及,或剩余覆盖并集 / 顶面面积 > 阈值;
+ *  或(v4,横向阻拦开启时)左右两侧都还有贴着的邻牌 */
+function isBlockedBy(index: OcclusionIndex, target: number, removed: ReadonlySet<number>): boolean {
   let sideTouch = false;
   const rects: UnitRect[] = [];
-  for (const c of covers) {
-    if (removed.has(c.by)) continue;
+  for (const c of index.coverDetailByBottom.get(target) ?? []) {
+    if (removed.has(c.top)) continue;
     rects.push(c.rect);
     if (c.sideTouch) sideTouch = true;
   }
-  if (lateralBlocked(lateral, removed)) return true;
-  return sideTouch || unionArea(rects) / (TILE.w * TILE.h) > TILE.overlapThreshold;
-}
-
-/** 侧向被压(v4):左、右两侧都还有贴着的邻牌——两侧都被贴才不能拿,一侧空着就能拿 */
-function lateralBlocked(lateral: ReadonlyArray<LateralTouch>, removed: ReadonlySet<number>): boolean {
-  let left = false, right = false;
-  for (const t of lateral) {
-    if (removed.has(t.by)) continue;
-    if (t.side === 'left') left = true; else right = true;
-    if (left && right) return true;
+  if (index.lateralOn) {
+    const hb = index.horizontalBlockedBy.get(target);
+    if (hb && hb.left.some(id => !removed.has(id)) && hb.right.some(id => !removed.has(id))) return true;
   }
-  return false;
-}
-
-/** 一张牌的侧向贴着(仅在索引建立时侧向遮挡开启才生效;规则关闭时为空表,被压判定不看它) */
-function lateralTouchesOf(index: OcclusionIndex, target: number): ReadonlyArray<LateralTouch> {
-  return index.lateralOn ? index.lateralOf.get(target) ?? [] : [];
+  return sideTouch || unionArea(rects) / (TILE.w * TILE.h) > TILE.overlapThreshold;
 }
 
 /**
@@ -320,7 +374,7 @@ export function buildOcclusionIndex(tiles: ReadonlyArray<Tile>): OcclusionIndex 
  * 调用方负责保证 target 自身不在 removed 里。
  */
 export function blockedAfter(index: OcclusionIndex, target: number, removed: ReadonlySet<number>): boolean {
-  return isBlockedBy(index.coversOf.get(target) ?? [], removed, lateralTouchesOf(index, target));
+  return isBlockedBy(index, target, removed);
 }
 
 /** 当前仍贴着 target 左 / 右两侧的同层牌(已移除的不计;纯几何,与规则开关无关)。
@@ -328,12 +382,11 @@ export function blockedAfter(index: OcclusionIndex, target: number, removed: Rea
 export function lateralBlockersAfter(
   index: OcclusionIndex, target: number, removed: ReadonlySet<number>,
 ): { left: number[]; right: number[] } {
-  const out = { left: [] as number[], right: [] as number[] };
-  for (const t of index.lateralOf.get(target) ?? []) {
-    if (removed.has(t.by)) continue;
-    (t.side === 'left' ? out.left : out.right).push(t.by);
-  }
-  return out;
+  const hb = index.horizontalBlockedBy.get(target) ?? { left: [], right: [] };
+  return {
+    left: hb.left.filter(id => !removed.has(id)),
+    right: hb.right.filter(id => !removed.has(id)),
+  };
 }
 
 /** 由索引求一张牌的派生态(computeOcclusion 的后半步,对单张牌):按移除集 removed
@@ -341,8 +394,7 @@ export function lateralBlockersAfter(
  *  对该牌逐字段相同;牌堆每次只少一张时(Board.pick)用它只重算受影响的牌。
  *  不在牌堆上的牌:blocked / clickable 均为 false(不看覆盖) */
 export function deriveAfter(index: OcclusionIndex, target: Tile, removed: ReadonlySet<number>): TileDerived {
-  const blocked = target.status === 'pile'
-    && isBlockedBy(index.coversOf.get(target.tileId) ?? [], removed, lateralTouchesOf(index, target.tileId));
+  const blocked = target.status === 'pile' && isBlockedBy(index, target.tileId, removed);
   return {
     blocked,
     clickable: target.status === 'pile' && !blocked,
